@@ -24,6 +24,8 @@
               <ChevronRight :size="18" aria-hidden="true" /></button>
           </div>
           <button v-if="previewing" class="btn sm" @click="exitPreview">{{ t('home.exitPreview') }}</button>
+          <button v-if="!previewing && cur.total && ov && ov.ai" class="btn sm" :disabled="!!busy" @click="summarize">
+            <Bot :size="16" aria-hidden="true" />{{ busy === 'ai' ? t('home.summarizing') : t('home.summarize') }}</button>
           <button class="btn sm" :disabled="!!busy" @click="preview"><Eye :size="16" aria-hidden="true" />{{ busy === 'preview' ? t('common.loading') : t('home.preview') }}</button>
           <button class="btn sm primary" :disabled="busy || !ov || !ov.channels.length" @click="push">
             <Send :size="16" aria-hidden="true" />{{ busy === 'push' ? t('home.pushing') : t('home.push') }}</button>
@@ -51,7 +53,7 @@
 </template>
 
 <script setup>
-import { Check, ChevronLeft, ChevronRight, Eye, Info, Send, X } from '@lucide/vue'
+import { Bot, Check, ChevronLeft, ChevronRight, Eye, Info, Send, X } from '@lucide/vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
@@ -105,6 +107,16 @@ async function preview() {
   } catch (e) { flash(false, e.message) } finally { busy.value = '' }
 }
 function exitPreview() { previewing.value = false; cur.value = saved.value }
+
+async function summarize() {
+  if (!cur.value || !cur.value.id) return
+  busy.value = 'ai'
+  msg.value = ''
+  try {
+    cur.value = await http.post(`/issues/${cur.value.id}/summarize`, null, { timeout: 180000 })
+    flash(true, t('home.summarized'))
+  } catch (e) { flash(false, e.message) } finally { busy.value = '' }
+}
 
 async function push() {
   busy.value = 'push'

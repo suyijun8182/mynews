@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app import digest, freshrss, notify, prefs, scheduler
+from app import ai, digest, freshrss, notify, prefs, scheduler
 from app.database import get_db
 from app.models import Delivery, Issue
 from app.security import current_user
@@ -32,7 +32,7 @@ def overview(db: Session = Depends(get_db)):
     fr = prefs.get("freshrss")
     last = db.scalar(select(Issue).order_by(Issue.id.desc()).limit(1))
     return {"freshrss": bool(fr["url"] and fr["username"] and fr["api_password"]),
-            "channels": notify.enabled_types(), "ai": False,
+            "channels": notify.enabled_types(), "ai": bool(prefs.get("ai").get("enabled")),
             "next": scheduler.next_runs(), "last": _summary(last) if last else None}
 
 
@@ -120,6 +120,21 @@ def repush(issue_id: int, req: RepushIn, db: Session = Depends(get_db)):
     return {"status": it.status, "results": res}
 
 
+@router.post("/issues/{issue_id}/summarize", dependencies=auth)
+def summarize(issue_id: int, db: Session = Depends(get_db)):
+    """用已配置的 OpenAI 兼容接口对这一期新闻重新生成 AI 总结"""
+    it = db.get(Issue, issue_id)
+    if it is None:
+        raise HTTPException(404, "这一期不存在")
+    if not it.total:
+        raise HTTPException(400, "这一期没有文章，不需要总结")
+    try:
+        d = digest.summarize_issue(db, it)
+    except ai.AIError as e:
+        raise HTTPException(400, str(e))
+    return {**d, "deliveries": _deliveries(db, it.id), "link": digest.public_link(d, it.token)}
+
+
 @router.get("/public/issues/{issue_id}")
 def public_issue(issue_id: int, t: str = Query(..., min_length=8, max_length=64), db: Session = Depends(get_db)):
     """推送消息里「查看全部」链接打开的只读页：凭令牌访问，不用登录"""
@@ -127,5 +142,6 @@ def public_issue(issue_id: int, t: str = Query(..., min_length=8, max_length=64)
     if it is None or not it.token or not hmac.compare_digest(it.token, t):
         raise HTTPException(404, "链接无效或这一期已过期")
     d = digest.issue_dict(it)
-    return {k: d[k] for k in ("id", "kind", "window_start", "window_end", "created", "total", "sections", "highlights", "ai_points", "ai_error")}
+    return {k: d[k] for k in ("id", "kind", "window_start", "window_end", "created", "total", "sections",
+                              "highlights", "ai_points", "ai_categories", "ai_error")}
 

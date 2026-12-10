@@ -53,9 +53,51 @@
           <NotifyChannels />
         </template>
 
-        <!-- 本地分类精选 -->
+        <!-- AI 总结 -->
         <template v-else-if="tab === 'ai'">
           <h2>{{ t('set.tab.ai') }}</h2>
+          <p class="muted lead">{{ t('ai.lead') }}</p>
+          <form v-if="aiCfg" class="form" @submit.prevent="saveAI">
+            <label class="sw-row"><input type="checkbox" v-model="aiCfg.enabled" />{{ t('ai.enable') }}</label>
+            <div class="presets">
+              <span class="muted small">{{ t('ai.presets') }}</span>
+              <button v-for="p in PRESETS" :key="p.name" type="button" class="btn sm" @click="preset(p)">{{ p.name }}</button>
+            </div>
+            <div class="field">
+              <label for="ai-url">{{ t('ai.url') }}</label>
+              <input id="ai-url" class="input addr" v-model.trim="aiCfg.base_url" placeholder="https://api.openai.com/v1" />
+              <small>{{ t('ai.urlHint') }}</small>
+            </div>
+            <div class="two">
+              <div class="field">
+                <label for="ai-key">API Key</label>
+                <input id="ai-key" class="input" type="password" v-model="aiCfg.api_key" autocomplete="new-password" placeholder="sk-..." />
+                <small>{{ t('ai.keyHint') }}</small>
+              </div>
+              <div class="field">
+                <label for="ai-model">{{ t('ai.model') }}</label>
+                <input id="ai-model" class="input addr" v-model.trim="aiCfg.model" placeholder="gpt-4o-mini" />
+              </div>
+            </div>
+            <div class="field">
+              <label for="ai-prompt">{{ t('ai.prompt') }}</label>
+              <textarea id="ai-prompt" class="input" rows="3" v-model="aiCfg.prompt" :placeholder="t('ai.promptPh')" maxlength="1000" />
+            </div>
+            <div v-if="aiPoints.length || Object.keys(aiCats).length" class="ai-preview">
+              <ol v-if="aiPoints.length" class="points"><li v-for="(p, i) in aiPoints" :key="i">{{ p.text }}</li></ol>
+              <div v-if="Object.keys(aiCats).length" class="cat-sums">
+                <div class="small muted">{{ t('ai.testCats') }}</div>
+                <p v-for="(text, cat) in aiCats" :key="cat" class="small"><strong>{{ cat }}</strong>：{{ text }}</p>
+              </div>
+            </div>
+            <p v-if="err" class="err" role="alert">{{ err }}</p>
+            <p v-if="okMsg" class="okc small" role="status">{{ okMsg }}</p>
+            <div class="acts">
+              <button type="button" class="btn" :disabled="!!busy" @click="testAI">{{ busy === 'test' ? t('common.testing') : t('ai.test') }}</button>
+              <button class="btn primary" :disabled="!!busy">{{ t('common.save') }}</button>
+            </div>
+          </form>
+          <h3>{{ t('ai.fallbackTitle') }}</h3>
           <p class="muted lead">{{ t('local.lead') }}</p>
           <p class="muted lead">{{ t('local.ranking') }}</p>
         </template>
@@ -99,7 +141,7 @@
 </template>
 
 <script setup>
-import { Clock, Cog, Rss, Send, Tags } from '@lucide/vue'
+import { Bot, Clock, Cog, Rss, Send, Tags } from '@lucide/vue'
 import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
@@ -111,7 +153,15 @@ import { datetime } from '../format.js'
 const { t } = useI18n()
 const route = useRoute()
 const TABS = [{ id: 'freshrss', icon: Rss }, { id: 'categories', icon: Tags }, { id: 'schedule', icon: Clock },
-  { id: 'channels', icon: Send }, { id: 'ai', icon: Tags }, { id: 'system', icon: Cog }]
+  { id: 'channels', icon: Send }, { id: 'ai', icon: Bot }, { id: 'system', icon: Cog }]
+// OpenAI 兼容接口的常用预设：只填地址和模型，Key 自己填（Ollama 本地可留空）
+const PRESETS = [
+  { name: 'OpenAI', base_url: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+  { name: 'DeepSeek', base_url: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
+  { name: '通义千问', base_url: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-plus' },
+  { name: 'Kimi', base_url: 'https://api.moonshot.cn/v1', model: 'moonshot-v1-8k' },
+  { name: 'Ollama', base_url: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:7b' },
+]
 const tab = computed(() => (TABS.some(x => x.id === route.params.tab) ? route.params.tab : 'freshrss'))
 const busy = ref('')
 const err = ref('')
@@ -146,6 +196,22 @@ async function saveCats() {
 const sched = ref(null)
 async function saveSched() { await run(async () => { sched.value = await http.put('/settings/schedule', sched.value) }) }
 
+// AI 总结
+const aiCfg = ref(null)
+const aiPoints = ref([])
+const aiCats = ref({})
+function preset(p) { Object.assign(aiCfg.value, { base_url: p.base_url, model: p.model }) }
+async function saveAI() { await run(async () => { aiCfg.value = await http.put('/settings/ai', aiCfg.value) }) }
+async function testAI() {
+  aiPoints.value = []
+  aiCats.value = {}
+  await run(async () => {
+    const r = await http.post('/settings/ai/test', aiCfg.value, { timeout: 120000 })
+    aiPoints.value = r.points || []
+    aiCats.value = r.categories || {}
+  }, 'test', t('ai.testOk'))
+}
+
 // 系统
 const site = ref(null)
 const ver = ref(null)
@@ -173,6 +239,11 @@ async function loadTab(x) {
   try {
     if (x === 'categories') await loadCats()
     else if (x === 'schedule') sched.value = await http.get('/settings/schedule')
+    else if (x === 'ai') {
+      aiPoints.value = []
+      aiCats.value = {}
+      aiCfg.value = await http.get('/settings/ai')
+    }
     else if (x === 'system') {
       site.value = await http.get('/settings/site')
       ver.value = await http.get('/system/version')
@@ -208,7 +279,9 @@ watch(tab, loadTab, { immediate: true })
   border-top: 1px solid var(--rule); border-bottom: 1px solid var(--rule); }
 .all { font-weight: 600; }
 .presets { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.points { margin: 0; padding: 10px 10px 10px 32px; background: var(--wash); font-size: 14.5px; }
+.ai-preview { display: flex; flex-direction: column; gap: 12px; padding: 12px 14px; background: var(--wash); border-left: 3px solid var(--rule-strong); }
+.points { margin: 0; padding: 0 0 0 22px; font-size: 14.5px; }
+.cat-sums { display: flex; flex-direction: column; gap: 4px; padding-top: 8px; border-top: 1px solid var(--rule); }
 .ver p { margin: 0 0 8px; }
 .code { margin: 8px 0 0; padding: 10px 12px; background: var(--wash); font: 13px var(--mono); overflow-x: auto; }
 p { margin: 0; }

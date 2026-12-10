@@ -202,20 +202,83 @@ def test_messages_numbering(db):
 
 
 # ---------------- AI ----------------
-def test_old_ai_settings_are_ignored(db):
+def test_ai_summary_points_categories_and_render(db):
     setup_prefs(db)
-    prefs.put(db, "ai", {"enabled": True, "base_url": "https://ai.example.com/v1", "api_key": "sk-test", "model": "m"})
+    prefs.put(db, "ai", {"enabled": True, "base_url": "https://api.openai.com/v1", "api_key": "sk-test",
+                         "model": "gpt-4o-mini", "prompt": "语言简洁"})
     db.commit()
-    fake = FakeFreshRSS([item(1, ts(2026, 10, 29, 9), title="科学考察队完成南极科考任务")])
+    fake = FakeFreshRSS([
+        item(1, ts(2026, 10, 29, 9), title="科学考察队完成南极科考任务", cat="科技"),
+        item(2, ts(2026, 10, 29, 10), title="新一代芯片发布", cat="科技"),
+    ])
     transport = ai_transport()
     digest.sync(db, ts(2026, 10, 29, 0), fake.client())
     data = digest.build(db, "manual", ts(2026, 10, 29, 0), ts(2026, 10, 29, 12), ai_transport=transport)
-    assert transport.seen == {} and data["ai_points"] is None
+    assert transport.seen["url"] == "https://api.openai.com/v1/chat/completions"
+    assert transport.seen["auth"] == "Bearer sk-test"
+    assert "语言简洁" in transport.seen["body"]["messages"][0]["content"]
+    assert len(data["ai_points"]) == 2
+    assert data["ai_points"][0]["text"] == "要点一：重要进展"
+    assert len(data["ai_points"][1]["refs"]) == 1   # 越界编号 99 被过滤
+    assert data["ai_categories"] == {"科技": "科技领域迎来多项进展。"}
+    assert data["ai_error"] is None
+
+    saved = digest.save(db, data)
+    db.commit()
+    recovered = digest.issue_dict(saved)
+    assert recovered["ai_points"] == data["ai_points"]
+    assert recovered["ai_categories"] == {"科技": "科技领域迎来多项进展。"}
+
+    for fmt in ("text", "html", "md", "slack"):
+        rendered = "\n".join(text for _, text in digest.units(recovered, fmt))
+        assert "今日要点" in rendered and "要点一：重要进展" in rendered
+        assert "总结：科技领域迎来多项进展。" in rendered
+
+
+def test_ai_failure_falls_back_to_local_highlights(db):
+    setup_prefs(db)
+    prefs.put(db, "ai", {"enabled": True, "base_url": "https://api.openai.com/v1/chat/completions",
+                         "api_key": "sk-test", "model": "gpt-4o-mini"})
+    db.commit()
+    fake = FakeFreshRSS([item(1, ts(2026, 10, 29, 9), title="科学考察队完成南极科考任务")])
+    transport = ai_transport(status=429)
+    digest.sync(db, ts(2026, 10, 29, 0), fake.client())
+    data = digest.build(db, "manual", ts(2026, 10, 29, 0), ts(2026, 10, 29, 12), ai_transport=transport)
+    assert transport.seen["url"] == "https://api.openai.com/v1/chat/completions"
+    assert data["ai_points"] is None and data["ai_categories"] is None
+    assert "429" in data["ai_error"] and "quota exceeded" in data["ai_error"]
     assert data["highlights"][0]["items"][0]["title"] == "科学考察队完成南极科考任务"
+    rendered = "\n".join(text for _, text in digest.units(data, "text"))
+    assert "AI 总结失败" in rendered and "科学考察队完成南极科考任务" in rendered
+
+
+def test_ai_local_ollama_without_key_and_resummarize(db):
+    from app import ai
+    setup_prefs(db)
+    prefs.put(db, "ai", {"enabled": False, "base_url": "http://127.0.0.1:11434/v1", "api_key": "", "model": "qwen2.5:7b"})
+    db.commit()
+    fake = FakeFreshRSS([item(1, ts(2026, 10, 29, 9), title="开源模型发布", cat="科技")])
+    digest.sync(db, ts(2026, 10, 29, 0), fake.client())
+    data = digest.build(db, "manual", ts(2026, 10, 29, 0), ts(2026, 10, 29, 12))
+    assert data["ai_points"] is None
+    it = digest.save(db, data)
+    db.commit()
+
+    transport = ai_transport()
+    updated = digest.summarize_issue(db, it, ai_transport=transport)
+    assert transport.seen["auth"] is None
+    assert updated["ai_points"][0]["text"] == "要点一：重要进展"
+    assert updated["ai_categories"] == {"科技": "科技领域迎来多项进展。"}
+    assert ai.is_local_url("http://127.0.0.1:11434/v1") and not ai.is_local_url("https://api.openai.com/v1")
 
 
 def test_ai_parse_fallback():
     from app import ai
+    pts, cats = ai.parse_summary(
+        '```json\n{"points": [{"text": "a", "refs": ["2", 5]}], "categories": {"科技": "总结内容", "无效": "跳过"}}\n```',
+        3, valid_categories={"科技"},
+    )
+    assert pts == [{"text": "a", "refs": [2]}] and cats == {"科技": "总结内容"}
     assert ai.parse_points("```json\n[{\"text\": \"a\", \"refs\": [\"2\", 5]}]\n```", 3) == [{"text": "a", "refs": [2]}]
     assert ai.parse_points("1. 第一条\n2、第二条\n- 第三条", 3) == [{"text": "第一条", "refs": []}, {"text": "第二条", "refs": []},
                                                                 {"text": "第三条", "refs": []}]

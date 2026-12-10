@@ -110,16 +110,49 @@ def test_push_requires_config(db):
         assert c.post("/api/issues/preview", headers=h, json={"kind": "manual"}).status_code == 400
 
 
-def test_local_mode_ignores_legacy_settings(db, monkeypatch):
+def test_ai_settings_test_and_issue_summarize(db, monkeypatch):
     from app import ai
-    monkeypatch.setattr(ai, "summarize", lambda *a, **kw: (_ for _ in ()).throw(AssertionError("AI called")))
-    prefs.put(db, "ai", {"enabled": True, "api_key": "legacy-key"})
-    prefs.put(db, "schedule", {"per_category": 50})
-    db.commit()
     with TestClient(app) as c:
         h = login(c)
-        assert c.get("/api/settings/schedule", headers=h).json()["per_category"] == 8
-        assert c.get("/api/settings/ai", headers=h).json()["enabled"] is False
-        assert c.get("/api/overview", headers=h).json()["ai"] is False
-        assert c.put("/api/settings/ai", headers=h, json={"enabled": True}).status_code == 400
-        assert c.post("/api/settings/ai/test", headers=h, json={}).status_code == 400
+        # 缺必填项开启失败
+        assert c.put("/api/settings/ai", headers=h, json={"enabled": True, "base_url": "https://api.openai.com/v1",
+                                                          "api_key": "", "model": "gpt-4o-mini"}).status_code == 400
+        # 完整 OpenAI 配置可以开启
+        r = c.put("/api/settings/ai", headers=h, json={"enabled": True, "base_url": "https://api.openai.com/v1",
+                                                       "api_key": "sk-openai-secret", "model": "gpt-4o-mini",
+                                                       "prompt": "简洁中文"}).json()
+        assert r["enabled"] is True and r["api_key"] == "sk-o…" and r["prompt"] == "简洁中文"
+        assert c.get("/api/settings/ai", headers=h).json()["enabled"] is True
+        assert c.get("/api/overview", headers=h).json()["ai"] is True
+        # 改了接口地址仍提交遮挡 Key：拒绝
+        assert c.put("/api/settings/ai", headers=h, json={**r, "base_url": "https://evil.example.com/v1"}).status_code == 400
+        # 本地 Ollama 允许不填 API Key
+        loc = c.put("/api/settings/ai", headers=h, json={"enabled": True, "base_url": "http://127.0.0.1:11434/v1",
+                                                         "api_key": "", "model": "qwen2.5:7b"})
+        assert loc.status_code == 200 and loc.json()["enabled"] is True
+
+        # 测试接口
+        monkeypatch.setattr(
+            ai, "summarize",
+            lambda cfg, arts, transport=None: (
+                [{"text": "AI 要点", "refs": [1]}],
+                arts,
+                {"科技": "科技分类总结"},
+            ),
+        )
+        t = c.post("/api/settings/ai/test", headers=h, json=loc.json())
+        assert t.status_code == 200
+        assert t.json() == {"ok": True, "points": [{"text": "AI 要点", "refs": [1]}], "categories": {"科技": "科技分类总结"}}
+
+        # 对已有期别手动生成 AI 总结，公开页也返回分类总结
+        prefs.put(db, "ai", {"enabled": False, "base_url": "http://127.0.0.1:11434/v1", "api_key": "", "model": "qwen2.5:7b"})
+        prefs.put(db, "freshrss", {"url": "https://rss.example.com", "username": "me", "api_password": "apipass", "categories": []})
+        db.commit()
+        fake = FakeFreshRSS([item(1, int(time.time()) - 600, title="新发布", cat="科技")])
+        it = digest.run(db, "manual", client=fake.client())
+        s = c.post(f"/api/issues/{it.id}/summarize", headers=h)
+        assert s.status_code == 200
+        body = s.json()
+        assert body["ai_points"][0]["text"] == "AI 要点" and body["ai_categories"] == {"科技": "科技分类总结"}
+        pub = c.get(f"/api/public/issues/{it.id}", params={"t": it.token}).json()
+        assert pub["ai_points"][0]["text"] == "AI 要点" and pub["ai_categories"] == {"科技": "科技分类总结"}

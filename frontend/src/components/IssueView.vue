@@ -18,21 +18,7 @@
 
     <div v-if="!issue.total" class="empty">{{ t('issue.none') }}</div>
 
-    <section v-if="issue.highlights && issue.highlights.some(s => s.items.length)" class="points" :aria-label="t('local.title')">
-      <h2>{{ t('local.title') }}</h2>
-      <div class="highlight-groups">
-        <section v-for="s in issue.highlights" :key="s.category">
-          <h3>{{ s.category }}</h3>
-          <ol>
-            <li v-for="it in s.items" :key="it.id">
-              <a v-if="it.url" :href="it.url" target="_blank" rel="noopener noreferrer">{{ it.title }}</a>
-              <span v-else>{{ it.title }}</span>
-            </li>
-          </ol>
-        </section>
-      </div>
-    </section>
-    <section v-else-if="issue.ai_points && issue.ai_points.length" class="points" :aria-label="t('issue.points')">
+    <section v-if="issue.ai_points && issue.ai_points.length" class="points" :aria-label="t('issue.points')">
       <h2>{{ t('issue.points') }}</h2>
       <ol>
         <li v-for="(p, i) in issue.ai_points" :key="i">
@@ -44,6 +30,22 @@
       </ol>
     </section>
     <p v-else-if="issue.ai_error" class="ai-err" role="note"><AlertTriangle :size="16" aria-hidden="true" />{{ t('issue.aiFailed', { e: issue.ai_error }) }}</p>
+
+    <section v-if="issue.highlights && issue.highlights.some(s => s.items.length)" class="points" :aria-label="t('local.title')">
+      <h2>{{ t('local.title') }}</h2>
+      <div class="highlight-groups">
+        <section v-for="s in issue.highlights" :key="s.category">
+          <h3>{{ s.category }}</h3>
+          <p v-if="issue.ai_categories && issue.ai_categories[s.category]" class="cat-sum">{{ issue.ai_categories[s.category] }}</p>
+          <ol>
+            <li v-for="it in s.items" :key="it.id">
+              <a v-if="it.url" :href="it.url" target="_blank" rel="noopener noreferrer">{{ it.title }}</a>
+              <span v-else>{{ it.title }}</span>
+            </li>
+          </ol>
+        </section>
+      </div>
+    </section>
 
     <h2 v-if="issue.highlights && issue.total" class="all-title">{{ t('local.all') }}</h2>
     <div class="cols">
@@ -87,6 +89,7 @@ const { t } = useI18n()
 .points li { line-height: 1.7; }
 .highlight-groups { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px 48px; }
 .highlight-groups h3 { margin: 0 0 8px; font-size: 17px; }
+.cat-sum { margin: 0 0 10px; padding: 8px 10px; background: var(--wash); border-left: 2px solid var(--rule-strong); font-size: 14px; line-height: 1.6; color: var(--ink); }
 .highlight-groups a { overflow-wrap: anywhere; }
 .all-title { margin: 28px 0 0; font-size: 22px; }
 .ref { margin-left: 6px; font-size: 13px; white-space: nowrap; }

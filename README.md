@@ -24,7 +24,7 @@ curl -fsSL https://raw.githubusercontent.com/suyijun8182/mynews/main/install.sh 
 |---|---|
 | **早报 / 晚报** | 默认 08:00 和 20:00 各推一期，时间可改、可单独关掉。早报覆盖前一天 20:00 到当天 08:00，晚报覆盖 08:00 到 20:00 |
 | **按分类汇总** | 按 FreshRSS 分类归并相似报道，每类最多精选 8 件事，仅发送代表标题和阅读链接；可以只选部分分类 |
-| **本地精选** | 综合来源覆盖、标题信息量和时效性排序，降低广告与重复转载的优先级；不调用 AI，不发送正文摘录 |
+| **本地精选 + AI 总结** | 默认在本地按来源覆盖、信息量和时效性精选每类最多 8 件事；也支持接入任意 **OpenAI 兼容接口**（OpenAI、DeepSeek、通义千问、Kimi、Ollama 等），自动生成「今日要点」与各分类核心总结，失败自动回退本地精选 |
 | **14 种推送渠道** | Telegram、飞书、QQ、Bark、邮件、Pushplus、Server酱、企业微信（群机器人 / 自建应用）、钉钉、Discord、Slack、ntfy、Gotify、Webhook，和 [EasySub](https://github.com/suyijun8182/easysub) 完全一致 |
 | **自动排版与拆分** | Telegram、钉钉、Discord、Slack、企业微信 markdown 里标题是可点击的链接；超过渠道长度上限自动拆成几条并标「（2/3）」 |
 | **不漏不重** | 每篇文章只推一次；按「进入 FreshRSS 的时间」划时间窗口，不怕源的发布时间不准；推送失败自动重试 3 次，网页上可以重推 |
@@ -133,15 +133,12 @@ FLUSH PRIVILEGES;
 | 飞书、QQ、Bark、ntfy、Gotify、Pushplus、Server酱 | 纯文本 | 按各自上限 |
 | 邮件、Webhook | 纯文本 | 不拆分 |
 
-## 本地分类精选
+## 本地分类精选与 AI 总结
 
 每类最多 8 件事，只发送清理后的代表标题与阅读链接。网页版上方展示同一份精选，下方保留全部报道及原有摘要。
 
-- 同链接、同标题或高度相似的标题归为同一事件；数字、主体或结果不同的报道保守地分开。规则不生成新事实，措辞差异较大的同一事件可能无法合并。
-- 优先选择多来源覆盖、标题信息更充足且较新的事件；同站转载不增加来源覆盖权重，广告和空泛标题降低优先级。
-- 来源覆盖按链接站点估算，不代表已核实媒体独立性；标题信息量采用字数等启发式指标，无法替代编辑判断。
-- 全程在本地运行，不调用 AI；原来保存的 AI 配置不再自动使用。查看 **设置 → 分类精选** 可了解规则。
-- 网页保留所选分类窗口内全部报道，包括同事件的不同报道。整期处理过的报道统一归入本期，不会在下一期重复积累。
+- **本地分类精选（默认）**：同链接、同标题或高度相似的标题归为同一事件；综合来源覆盖、标题信息量和时效性排序，降低广告和重复转载的优先级；网页保留所选分类窗口内全部报道。
+- **OpenAI 兼容 AI 总结（可选）**：在 **设置 → AI 总结** 开启并配置任意 OpenAI 兼容接口（OpenAI、DeepSeek、通义千问、Kimi、本地 Ollama 等）后，每期自动提炼 5～8 条「今日要点」（附原文链接）及各分类一句话总结，并支持自定义补充提示词和对历史期手动重新总结。调用失败时自动回退本地分类精选，不影响推送。
 
 ## 「查看全部」链接
 
@@ -205,7 +202,7 @@ cd frontend && npm ci && npm run dev
 
 - **Morning and evening issues** at 08:00 and 20:00 by default (editable, each can be turned off). The morning issue covers 20:00 the day before to 08:00; the evening issue covers 08:00 to 20:00.
 - **Local category highlights**: similar reports are grouped into up to 8 events per category. Pushes contain representative headlines and links; all reports remain available on the web.
-- **No AI calls**: events are ranked locally by publisher coverage, headline information and freshness. Ads and reposts receive lower priority. Conservative title matching can miss differently worded reports about the same event.
+- **Local highlights + optional AI summary**: events are ranked locally by publisher coverage, headline information and freshness; optionally connect any **OpenAI-compatible API** (OpenAI, DeepSeek, Qwen, Kimi, local Ollama, etc.) in **Settings → AI summary** to generate "Top stories" and per-category summaries, with automatic fallback to local highlights on error.
 - **14 channels**, the same as [EasySub](https://github.com/suyijun8182/easysub). Titles are clickable links on Telegram, DingTalk, Discord, Slack and WeCom markdown. Long digests are split automatically.
 - **Each article is sent once.** Windows are based on when articles entered FreshRSS. Failed sends are retried 3 times and can be re-sent from the web UI.
 - **Web UI**: a newspaper-style page for the latest issue, browsing past issues, and delivery history. With a public URL set, messages end with a read-only "See all" link.

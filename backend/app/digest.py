@@ -1,4 +1,4 @@
-"""早晚报：划时间窗口 → 从 FreshRSS 同步文章 → 分类与本地精选 → 存成一期 → 按渠道排版拆分推送。
+"""早晚报：划时间窗口 → 从 FreshRSS 同步文章 → 分类与本地精选 → （可选）AI 总结 → 存成一期 → 按渠道排版拆分推送。
 
 时间窗口按“进入 FreshRSS 的时间”算：
 - 早报 / 晚报：从上一个已开启的推送时间到本次推送时间。早晚报都开时，早报覆盖前一天 20:00～今天 08:00，
@@ -6,7 +6,7 @@
 - 立即推送：从上一期的结束时间到现在（最多往前 24 小时）。
 同一篇文章只推一次：进了某一期就记下 first_issue，之后各期都跳过它（网页预览不记）。
 
-一期保存全部报道及本地精选；推送每个类别最多 8 件事，仅标题与链接。
+一期保存全部报道、本地分类精选及可选的 AI 总结；推送每个类别最多 8 件事（开启 AI 时附今日要点与分类总结）。
 """
 import json
 import re
@@ -16,7 +16,7 @@ from datetime import datetime, timedelta
 
 from sqlalchemy import delete, select
 
-from app import freshrss, highlights, notify, prefs
+from app import ai, freshrss, highlights, notify, prefs
 from app.config import get_settings
 from app.models import Article, Delivery, Issue
 
@@ -105,20 +105,38 @@ def group(articles: list[Article]) -> list[dict]:
     return [{"category": k, "items": v} for k, v in sorted(by.items(), key=lambda kv: (-len(kv[1]), kv[0]))]
 
 
+def _format_ai_points(points: list[dict], picked: list[dict]) -> list[dict]:
+    return [{"text": p["text"], "refs": [{"title": picked[r - 1]["title"], "url": picked[r - 1]["url"]}
+                                         for r in p["refs"]]} for p in points]
+
+
 def build(db, kind: str, start: int, end: int, ai_transport=None) -> dict:
-    """生成一期的内容（不存库）：{kind, window, total, sections, ai_points, ai_error}"""
+    """生成一期的内容（不存库）：{kind, window, total, sections, highlights, ai_points, ai_categories, ai_error}"""
     arts = collect(db, start, end)
     data = {"kind": kind, "window_start": start, "window_end": end, "total": len(arts),
-            "sections": group(arts), "ai_points": None, "ai_error": None, "_ids": [a.id for a in arts]}
+            "sections": group(arts), "ai_points": None, "ai_categories": None, "ai_error": None,
+            "_ids": [a.id for a in arts]}
     data["highlights"] = highlights.select(data["sections"], end)
+    cfg = prefs.get("ai")
+    if cfg.get("enabled") and arts:
+        try:
+            points, picked, categories = ai.summarize(
+                cfg, [{**_item(a), "category": a.category} for a in arts], transport=ai_transport)
+            data["ai_points"] = _format_ai_points(points, picked) or None
+            data["ai_categories"] = categories or None
+        except ai.AIError as e:
+            data["ai_error"] = str(e)[:300]
     return data
 
 
 def save(db, data: dict) -> Issue:
     """存成一期，并把这些文章标记为已推过"""
+    payload = {"sections": data["sections"], "highlights": data.get("highlights")}
+    if data.get("ai_categories"):
+        payload["ai_categories"] = data["ai_categories"]
     it = Issue(kind=data["kind"], window_start=data["window_start"], window_end=data["window_end"],
                created=int(time.time()), total=data["total"],
-               content=json.dumps({"sections": data["sections"], "highlights": data.get("highlights")}, ensure_ascii=False),
+               content=json.dumps(payload, ensure_ascii=False),
                ai_points=json.dumps(data["ai_points"], ensure_ascii=False) if data["ai_points"] is not None else None,
                ai_error=data["ai_error"], token=secrets.token_urlsafe(12), status="pending" if data["total"] else "empty")
     db.add(it)
@@ -135,10 +153,33 @@ def issue_dict(it: Issue, with_token: bool = False) -> dict:
     out = {"id": it.id, "kind": it.kind, "window_start": it.window_start, "window_end": it.window_end,
            "created": it.created, "total": it.total, "sections": sections,
            "highlights": content.get("highlights") if content.get("highlights") is not None else highlights.select(sections, it.window_end),
-           "ai_points": json.loads(it.ai_points) if it.ai_points else None, "ai_error": it.ai_error, "status": it.status}
+           "ai_points": json.loads(it.ai_points) if it.ai_points else None,
+           "ai_categories": content.get("ai_categories") or None,
+           "ai_error": it.ai_error, "status": it.status}
     if with_token:
         out["token"] = it.token
     return out
+
+
+def summarize_issue(db, it: Issue, ai_transport=None) -> dict:
+    """对已生成的一期手动执行 / 刷新 AI 总结并写回数据库"""
+    content = json.loads(it.content or "{}")
+    sections = content.get("sections") or []
+    articles = [{**item, "category": s.get("category") or UNCATEGORIZED}
+                for s in sections for item in (s.get("items") or [])]
+    if not articles:
+        return issue_dict(it)
+    points, picked, categories = ai.summarize(prefs.get("ai"), articles, transport=ai_transport)
+    fmt_points = _format_ai_points(points, picked)
+    it.ai_points = json.dumps(fmt_points, ensure_ascii=False) if fmt_points else None
+    it.ai_error = None
+    if categories:
+        content["ai_categories"] = categories
+    else:
+        content.pop("ai_categories", None)
+    it.content = json.dumps(content, ensure_ascii=False)
+    db.commit()
+    return issue_dict(it)
 
 
 # ---------------- 排版与拆分 ----------------
@@ -190,9 +231,22 @@ def units(d: dict, fmt: str, per_category: int = highlights.PER_CATEGORY, link: 
     count = sum(len(s["items"][:highlights.PER_CATEGORY]) for s in sections)
     stat = f"共 {d['total']} 篇报道，来自 {cats} 个分类，精选 {count} 件事"
     out.append(("", (_bold(headline(d), fmt) + br if with_header else "") + _esc(stat, fmt)))
+    if d.get("ai_points"):
+        out.append(("ai", _bold("【今日要点】", fmt)))
+        for i, p in enumerate(d["ai_points"], 1):
+            ref = (p.get("refs") or [None])[0]
+            line = f"{i}. {_esc(p['text'], fmt)}"
+            if ref and ref.get("url"):
+                line += f"（{_link('原文', ref['url'], fmt)}）" if fmt != "text" else f"\n   {ref['url']}"
+            out.append(("ai", line))
+    elif d.get("ai_error"):
+        out.append(("", _esc(f"（AI 总结失败：{d['ai_error']}；本期仅列分类精选）", fmt)))
+    ai_cats = d.get("ai_categories") or {}
     for s in sections:
         head = f"【{s['category']}】"
         out.append((s["category"], _bold(head, fmt)))
+        if ai_cats.get(s["category"]):
+            out.append((s["category"], _esc(f"总结：{ai_cats[s['category']]}", fmt)))
         for i, it in enumerate(s["items"][:highlights.PER_CATEGORY], 1):
             line = f"{i}. {_link(it['title'], it['url'], fmt)}"
             if fmt == "text" and it.get("url"):

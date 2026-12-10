@@ -60,16 +60,22 @@ class FakeFreshRSS:
 
 
 def ai_transport(content: str | None = None, status: int = 200):
-    """假 OpenAI 兼容接口：回 content；没给就回两条要点"""
+    """假 OpenAI 兼容接口：回 content；没给就回结构化要点 + 分类总结"""
     seen = {}
 
     def handler(req: httpx.Request) -> httpx.Response:
+        seen["url"] = str(req.url)
         seen["body"] = json.loads(req.content)
         seen["auth"] = req.headers.get("authorization")
         if status != 200:
-            return httpx.Response(status, text="quota exceeded")
+            return httpx.Response(status, json={"error": {"message": "quota exceeded"}})
         text = content if content is not None else json.dumps(
-            [{"text": "要点一：重要进展", "refs": [1]}, {"text": "要点二：另一件事", "refs": [2, 99]}], ensure_ascii=False)
+            {
+                "points": [{"text": "要点一：重要进展", "refs": [1]}, {"text": "要点二：另一件事", "refs": [2, 99]}],
+                "categories": {"科技": "科技领域迎来多项进展。"},
+            },
+            ensure_ascii=False,
+        )
         return httpx.Response(200, json={"choices": [{"message": {"content": text}}]})
     t = httpx.MockTransport(handler)
     t.seen = seen

@@ -10,16 +10,16 @@ from fake import FakeFreshRSS, item
 NOW = 1_800_000_000
 
 
-def test_build_retains_every_article_and_never_calls_ai(db, monkeypatch):
-    prefs.put(db, "ai", {"enabled": True, "api_key": "old-key", "model": "old-model"})
+def test_build_retains_every_article_when_ai_disabled(db, monkeypatch):
+    prefs.put(db, "ai", {"enabled": False, "api_key": "old-key", "model": "old-model"})
     db.commit()
-    monkeypatch.setattr(ai, "summarize", lambda *a, **kw: pytest.fail("local digests must never call AI"))
+    monkeypatch.setattr(ai, "summarize", lambda *a, **kw: pytest.fail("disabled AI must not be called"))
     fake = FakeFreshRSS([item(i, NOW - 60, title="央行宣布降准0.5个百分点", source=f"新闻源{i}") for i in range(12)])
     digest.sync(db, NOW - 3600, fake.client())
     data = digest.build(db, "manual", NOW - 3600, NOW)
     assert data["total"] == 12 and len(data["sections"][0]["items"]) == 12
     assert len(data["highlights"][0]["items"]) == 1
-    assert data["ai_points"] is None and data["ai_error"] is None
+    assert data["ai_points"] is None and data["ai_categories"] is None and data["ai_error"] is None
     saved = digest.save(db, data)
     db.commit()
     assert db.query(Article).filter(Article.first_issue == saved.id).count() == 12
@@ -29,17 +29,17 @@ def test_build_retains_every_article_and_never_calls_ai(db, monkeypatch):
 
 
 @pytest.mark.parametrize("fmt", ["text", "html", "md", "slack"])
-def test_push_contains_only_eight_headlines_and_links(db, fmt):
+def test_push_contains_only_eight_headlines_and_links_without_ai(db, fmt):
     prefs.put(db, "schedule", {"per_category": 50})
     db.commit()
     rows = [{"id": str(i), "title": f"第{i}号卫星成功进入预定轨道", "url": f"https://news.example/{i}",
              "source": "不附来源", "summary": "不附正文", "crawled": NOW - i} for i in range(12)]
     data = {"kind": "manual", "window_end": NOW, "total": 12,
             "sections": [{"category": "科技", "items": rows}],
-            "ai_points": [{"text": "旧AI要点", "refs": []}]}
+            "ai_points": None, "ai_categories": None}
     rendered = "\n".join(text for _, text in digest.units(data, fmt, 50))
     assert rendered.count("号卫星成功进入预定轨道") == 8
-    assert "不附来源" not in rendered and "不附正文" not in rendered and "旧AI要点" not in rendered
+    assert "不附来源" not in rendered and "不附正文" not in rendered
     assert "https://news.example/" in rendered
     assert len(data["sections"][0]["items"]) == 12
 

@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from app import __version__, freshrss, notify, prefs, scheduler
+from app import __version__, ai, freshrss, notify, prefs, scheduler
 from app.database import get_db
 from app.security import current_user
 
@@ -92,12 +92,13 @@ def put_schedule(req: ScheduleIn, db: Session = Depends(get_db)):
     return get_schedule()
 
 
-# ---------------- AI 摘要 ----------------
+# ---------------- AI 总结（OpenAI 兼容接口） ----------------
 class AIIn(BaseModel):
     enabled: bool = False
     base_url: str = Field("", max_length=500)
     api_key: str = Field("", max_length=500)
     model: str = Field("", max_length=128)
+    prompt: str = Field("", max_length=1000)
 
 
 def _ai_cfg(req: AIIn) -> dict:
@@ -107,20 +108,22 @@ def _ai_cfg(req: AIIn) -> dict:
         if req.base_url.strip().rstrip("/") != old["base_url"].strip().rstrip("/"):
             raise HTTPException(400, "改了接口地址，请重新填写 API Key")
         key = old["api_key"]
-    return {**req.model_dump(), "base_url": req.base_url.strip().rstrip("/"), "api_key": key}
+    return {**req.model_dump(), "base_url": req.base_url.strip().rstrip("/"), "api_key": key,
+            "model": req.model.strip(), "prompt": req.prompt.strip()}
 
 
 @router.get("/settings/ai")
 def get_ai():
-    return {**prefs.masked("ai"), "enabled": False}
+    return prefs.masked("ai")
 
 
 @router.put("/settings/ai")
 def put_ai(req: AIIn, db: Session = Depends(get_db)):
-    if req.enabled:
-        raise HTTPException(400, "已改为本地分类精选，不再调用 AI")
     _url_ok(req.base_url, "接口地址")
     cfg = _ai_cfg(req)
+    if cfg["enabled"]:
+        if not (cfg["base_url"] and cfg["model"]) or (not cfg["api_key"] and not ai.is_local_url(cfg["base_url"])):
+            raise HTTPException(400, "开启 AI 总结需要填写接口地址、API Key 和模型")
     v = prefs.put(db, "ai", cfg)
     db.commit()
     return prefs.masked("ai", v)
@@ -128,7 +131,18 @@ def put_ai(req: AIIn, db: Session = Depends(get_db)):
 
 @router.post("/settings/ai/test")
 def test_ai(req: AIIn):
-    raise HTTPException(400, "已改为本地分类精选，不再调用 AI")
+    """用示例新闻试一次，确认 OpenAI 兼容接口、Key、模型都能正常工作"""
+    _url_ok(req.base_url, "接口地址")
+    sample = [
+        {"title": "示例：某地发布新一轮城市更新与轨交建设计划", "summary": "计划覆盖老旧小区改造与三条新地铁线路。", "category": "国内", "url": ""},
+        {"title": "示例：开源社区发布新版本编程语言与编译器", "summary": "新版本带来显著性能改进和并发语法支持。", "category": "科技", "url": ""},
+        {"title": "示例：新一代开源大模型发布，推理速度提升两倍", "summary": "支持更长上下文并在消费级显卡上可本地运行。", "category": "科技", "url": ""},
+    ]
+    try:
+        points, _, categories = ai.summarize(_ai_cfg(req), sample)
+    except ai.AIError as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True, "points": points, "categories": categories}
 
 
 # ---------------- 站点 ----------------
