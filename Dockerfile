@@ -1,5 +1,5 @@
-# ---------- 阶段 1：构建前端 ----------
-FROM node:20-alpine AS frontend
+# ---------- 阶段 1：构建前端（纯静态产物，原生宿主机架构构建一次供 amd64/arm64 复用，避免 QEMU 慢构建） ----------
+FROM --platform=$BUILDPLATFORM node:20-alpine AS frontend
 WORKDIR /fe
 COPY frontend/package*.json ./
 RUN npm ci

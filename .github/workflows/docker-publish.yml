@@ -80,6 +80,7 @@ jobs:
     needs: test
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     # 推送到 GHCR 需要 packages:write
     permissions:
       contents: read
