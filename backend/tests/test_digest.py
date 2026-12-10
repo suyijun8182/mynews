@@ -328,6 +328,30 @@ def test_ai_local_qwen_limits_reasoning_truncation_and_timeout(monkeypatch):
         ai.summarize({"base_url": "http://127.0.0.1:8080/v1", "model": "qwen4-35b-a3b-unbound"}, arts[:2],
                      transport=httpx.MockTransport(slow))
     assert len(n_calls) == 1
+    # 4. check_connection 快速校验：发 reasoning_effort="none"，遇不支持自动降级，401/404 给清晰中文提示
+    seen = []
+
+    def check_handler(req: httpx.Request) -> httpx.Response:
+        b = json.loads(req.content)
+        seen.append(b)
+        if b["model"] == "bad-key":
+            return httpx.Response(401, json={"error": {"message": "invalid api key"}})
+        if b["model"] == "missing":
+            return httpx.Response(404, json={"error": {"message": "model not found"}})
+        if "reasoning_effort" in b and b["model"] == "legacy":
+            return httpx.Response(400, json={"error": {"message": "Unknown field: reasoning_effort"}})
+        return httpx.Response(200, json={"model": b["model"], "choices": [{"message": {"content": "OK"}}]})
+
+    chk_tr = httpx.MockTransport(check_handler)
+    res = ai.check_connection({"base_url": "http://127.0.0.1:8080/v1", "model": "qwen4-35b-a3b-unbound"}, transport=chk_tr)
+    assert res["ok"] is True and res["model"] == "qwen4-35b-a3b-unbound" and seen[-1]["reasoning_effort"] == "none"
+    seen.clear()
+    res2 = ai.check_connection({"base_url": "https://api.example.com/v1", "api_key": "sk-1", "model": "legacy"}, transport=chk_tr)
+    assert res2["ok"] is True and "reasoning_effort" in seen[0] and "reasoning_effort" not in seen[1]
+    with pytest.raises(ai.AIError, match="API Key 无效"):
+        ai.check_connection({"base_url": "https://api.example.com/v1", "api_key": "sk-bad", "model": "bad-key"}, transport=chk_tr)
+    with pytest.raises(ai.AIError, match="不存在"):
+        ai.check_connection({"base_url": "https://api.example.com/v1", "api_key": "sk-1", "model": "missing"}, transport=chk_tr)
 
 
 def test_ai_reasoning_temp_retry_and_models(monkeypatch):

@@ -138,7 +138,10 @@ def test_ai_settings_test_and_issue_summarize(db, monkeypatch):
         assert loc.status_code == 200 and loc.json()["enabled"] is True
         assert loc.json()["timeout"] == 300 and loc.json()["max_articles"] == 60
 
-        # 测试接口与模型列表拉取
+        # 快速连接检查、模型列表拉取与示例测试
+        monkeypatch.setattr(ai, "check_connection", lambda cfg, transport=None: {"ok": True, "model": cfg["model"], "latency_ms": 420, "reply": "OK"})
+        chk = c.post("/api/settings/ai/check", headers=h, json=loc.json())
+        assert chk.status_code == 200 and chk.json()["ok"] is True and chk.json()["latency_ms"] == 420
         monkeypatch.setattr(ai, "list_models", lambda cfg, transport=None: ["gpt-4o-mini", "deepseek-chat"])
         m = c.post("/api/settings/ai/models", headers=h, json=loc.json())
         assert m.status_code == 200 and m.json() == {"ok": True, "models": ["gpt-4o-mini", "deepseek-chat"]}

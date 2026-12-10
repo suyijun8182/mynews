@@ -1,12 +1,12 @@
-"""AI 新闻总结：OpenAI 兼容的 /chat/completions（OpenAI、DeepSeek、通义千问、Kimi、Ollama 及各类中转接口都能用）。
+"""AI 新闻总结：OpenAI 兼容的 /chat/completions（OpenAI、DeepSeek、通义千问、Kimi、Ollama、llama.cpp / vLLM 等都能用）。
 
 把本期文章编号后交给模型，一次调用同时提炼：
-1. 5～8 条跨分类「今日要点」（带依据的文章编号，用来在消息和网页里附原文链接）；
+1. 最多 8 条跨分类「今日要点」（带依据的文章编号，用来在消息和网页里附原文链接）；
 2. 每个分类的一两句核心总结（categories）。
 
-兼容不同模型输出：过滤 <think> 推理块，使用 JSONDecoder 稳健提取 JSON 对象/数组，最后按行兜底拆分；
-兼容不支持自定义 temperature 的推理模型（o1/o3/o4/gpt-5/deepseek-reasoner），对瞬态错误自动重试 1 次；
-调用失败抛 AIError，由调用方记录错误后照常推送本地分类精选。
+兼容不同模型输出：过滤 <think> 及孤立 </think> 推理块，使用 JSONDecoder 稳健提取 JSON 对象/数组，最后按行兜底拆分；
+默认支持通过 reasoning_effort="none" 关闭推理思考以加速总结（不识别该参数的服务端自动降级重试）；
+兼容不支持自定义 temperature / max_tokens 的推理模型，连接超时与读取超时分离，ReadTimeout 不重复排队。
 """
 import ipaddress
 import json
@@ -18,12 +18,14 @@ import httpx
 
 MAX_INPUT = 80       # 默认最多给模型多少条（优先去重精选，再按分类轮流补位，适配本地模型上下文）
 TIMEOUT = 180.0
+CONNECT_TIMEOUT = 15.0
+CHECK_TIMEOUT = 30.0
 RETRY_DELAY = 1.5
 _RETRY_STATUSES = {429, 500, 502, 503, 504}
 
 PROMPT = """你是专业新闻编辑。下面是本期从订阅源收集的新闻，每行格式为「编号. [分类] 标题 —— 摘要」。
 请完成两项任务：
-1. 提炼 5 到 8 条跨分类「今日要点」（points）：合并重复报道，优先重要、影响面广的事件，每条用一两句简洁中文概括，并附上最相关的 1～3 条新闻编号（refs）。
+1. 提炼 5 到 8 条跨分类「今日要点」（points；输入新闻不足 5 条时按实际条数提炼，不要编造）：合并重复报道，优先重要、影响面广的事件，每条用一两句简洁中文概括，并附上最相关的 1～3 条新闻编号（refs）。
 2. 为输入中出现的每个分类写一句简明中文总结（categories）：概括该分类本期最值得关注的动态，不超过 80 字。
 
 只输出合法 JSON 对象，不要输出任何额外说明或 Markdown 代码块，格式：
@@ -180,29 +182,107 @@ def _extract_error(r: httpx.Response) -> str:
     return (r.text or "")[:150]
 
 
-def _post_chat(client: httpx.Client, url: str, headers: dict, payload: dict) -> httpx.Response:
-    """发一次 /chat/completions：瞬态连接错误或 5xx/429 重试 1 次；ReadTimeout 不重试避免本地推理重复排队；
-    遇到 temperature 不支持自动去掉后重试"""
-    for attempt in range(2):
+def _http_err_msg(r: httpx.Response) -> str:
+    detail = _extract_error(r)
+    if r.status_code in (401, 403):
+        return f"API Key 无效或无权限（HTTP {r.status_code}）：{detail}"
+    if r.status_code == 404:
+        return f"接口地址或模型不存在（HTTP 404，请检查 Base URL 是否需要带 /v1 及模型名是否正确）：{detail}"
+    return f"AI 接口返回 HTTP {r.status_code}：{detail}"
+
+
+def _connect_err_msg(e: httpx.HTTPError) -> str:
+    detail = str(e).strip()[:120]
+    return f"连不上 AI 接口：{type(e).__name__}" + (f"（{detail}）" if detail else "")
+
+
+def _client_timeout(read_s: float) -> httpx.Timeout:
+    return httpx.Timeout(connect=CONNECT_TIMEOUT, read=read_s, write=30.0, pool=CONNECT_TIMEOUT)
+
+
+def _post_chat(client: httpx.Client, url: str, headers: dict, payload: dict,
+               timeout_msg: str = "AI 推理超时：可在「设置 → AI 总结」增大超时时间、开启关闭推理思考或减少送入文章数") -> httpx.Response:
+    """发一次 /chat/completions：瞬态连接错误或 5xx/429 重试 1 次；ReadTimeout 不重试；
+    遇到服务端不支持 reasoning_effort / temperature / max_tokens 时自动降级参数重试"""
+    transient_used = False
+    for _ in range(4):
         try:
             r = client.post(url, headers=headers, json=payload)
         except httpx.ReadTimeout as e:
-            raise AIError("AI 推理超时：可在「设置 → AI 总结」增大超时时间或减少送入文章数") from e
+            raise AIError(timeout_msg) from e
         except httpx.HTTPError as e:
-            if attempt == 0:
+            if not transient_used:
+                transient_used = True
                 if RETRY_DELAY > 0:
                     time.sleep(RETRY_DELAY)
                 continue
-            raise AIError(f"连不上 AI 接口：{type(e).__name__}") from e
-        if r.status_code == 400 and "temperature" in payload and "temperature" in _extract_error(r).lower():
-            payload = {k: v for k, v in payload.items() if k != "temperature"}
-            continue
-        if r.status_code in _RETRY_STATUSES and attempt == 0:
+            raise AIError(_connect_err_msg(e)) from e
+        if r.status_code == 400:
+            err = _extract_error(r).lower()
+            if "reasoning_effort" in payload and ("reasoning_effort" in err or "unknown" in err or "unrecognized" in err or "extra" in err):
+                payload = {k: v for k, v in payload.items() if k != "reasoning_effort"}
+                continue
+            if "temperature" in payload and "temperature" in err:
+                payload = {k: v for k, v in payload.items() if k != "temperature"}
+                continue
+            if "max_tokens" in payload and "max_completion_tokens" in err:
+                payload = {**{k: v for k, v in payload.items() if k != "max_tokens"},
+                           "max_completion_tokens": payload["max_tokens"]}
+                continue
+        if r.status_code in _RETRY_STATUSES and not transient_used:
+            transient_used = True
             if RETRY_DELAY > 0:
                 time.sleep(RETRY_DELAY)
             continue
         return r
     raise AIError("AI 接口请求失败")
+
+
+def _extract_content(data: dict) -> str:
+    msg = data["choices"][0]["message"]
+    content = msg.get("content")
+    if isinstance(content, list):
+        content = "".join(str(part.get("text") or "") for part in content if isinstance(part, dict))
+    text = str(content or "").strip()
+    if not text and (msg.get("reasoning_content") or msg.get("reasoning")):
+        raise AIError("模型思考过程耗尽输出长度，未生成正文总结（建议开启「关闭推理思考」或提高服务端 max_tokens）")
+    return text
+
+
+def _require_cfg(cfg: dict) -> tuple[str, str, str]:
+    base_url = (cfg.get("base_url") or "").strip()
+    api_key = (cfg.get("api_key") or "").strip()
+    model = (cfg.get("model") or "").strip()
+    if not base_url or not model or (not api_key and not is_local_url(base_url)):
+        raise AIError("AI 总结没有配置完整（请填写接口地址、API Key 和模型；本地地址可不填 Key）")
+    return base_url, api_key, model
+
+
+def check_connection(cfg: dict, transport=None) -> dict:
+    """快速验证接口地址、API Key 与模型名是否填写正确（极简探测请求，通常 1～3 秒完成）"""
+    base_url, api_key, model = _require_cfg(cfg)
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+    payload: dict = {
+        "model": model,
+        "messages": [{"role": "user", "content": "Reply OK"}],
+        "max_tokens": 16,
+    }
+    if cfg.get("disable_thinking", True):
+        payload["reasoning_effort"] = "none"
+    t0 = time.monotonic()
+    with httpx.Client(timeout=_client_timeout(CHECK_TIMEOUT), transport=transport) as c:
+        r = _post_chat(c, endpoint(base_url), headers, payload,
+                       timeout_msg="连接已建立但模型超过 30 秒未响应（请确认模型已加载或勾选「关闭推理思考」）")
+    elapsed_ms = int((time.monotonic() - t0) * 1000)
+    if r.status_code >= 400:
+        raise AIError(_http_err_msg(r))
+    try:
+        data = r.json()
+        msg = data["choices"][0]["message"]
+        reply = str(msg.get("content") or msg.get("reasoning_content") or "").strip()[:40]
+    except (ValueError, KeyError, IndexError, TypeError) as e:
+        raise AIError("接口已连通，但返回不是 OpenAI 兼容格式（请检查接口地址是否正确）") from e
+    return {"ok": True, "model": str(data.get("model") or model), "latency_ms": elapsed_ms, "reply": reply}
 
 
 def list_models(cfg: dict, transport=None) -> list[str]:
@@ -213,12 +293,12 @@ def list_models(cfg: dict, transport=None) -> list[str]:
         raise AIError("请先填写接口地址和 API Key（本地 Ollama 可不填 Key）")
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
     try:
-        with httpx.Client(timeout=20.0, transport=transport) as c:
+        with httpx.Client(timeout=_client_timeout(20.0), transport=transport) as c:
             r = c.get(models_endpoint(base_url), headers=headers)
     except httpx.HTTPError as e:
-        raise AIError(f"连不上 AI 接口：{type(e).__name__}") from e
+        raise AIError(_connect_err_msg(e)) from e
     if r.status_code >= 400:
-        raise AIError(f"获取模型列表失败（HTTP {r.status_code}）：{_extract_error(r)}")
+        raise AIError(_http_err_msg(r))
     try:
         raw = r.json().get("data") or []
     except (ValueError, AttributeError) as e:
@@ -229,24 +309,9 @@ def list_models(cfg: dict, transport=None) -> list[str]:
     return ids[:300]
 
 
-def _extract_content(data: dict) -> str:
-    msg = data["choices"][0]["message"]
-    content = msg.get("content")
-    if isinstance(content, list):
-        content = "".join(str(part.get("text") or "") for part in content if isinstance(part, dict))
-    text = str(content or "").strip()
-    if not text and (msg.get("reasoning_content") or msg.get("reasoning")):
-        raise AIError("模型思考过程耗尽输出长度，未生成正文总结（请提高服务端 max_tokens 或适当减少送入文章数）")
-    return text
-
-
 def summarize(cfg: dict, articles: list[dict], transport=None) -> tuple[list[dict], list[dict], dict[str, str]]:
     """返回 (今日要点, 交给模型的文章列表, 分类总结)：要点里的 refs 是文章列表的 1 起编号"""
-    base_url = (cfg.get("base_url") or "").strip()
-    api_key = (cfg.get("api_key") or "").strip()
-    model = (cfg.get("model") or "").strip()
-    if not base_url or not model or (not api_key and not is_local_url(base_url)):
-        raise AIError("AI 总结没有配置完整（接口地址、API Key、模型）")
+    base_url, api_key, model = _require_cfg(cfg)
     limit = max(10, min(int(cfg.get("max_articles") or MAX_INPUT), 200))
     timeout = max(15.0, min(float(cfg.get("timeout") or TIMEOUT), 600.0))
     picked = _pick(articles, limit)
@@ -260,16 +325,18 @@ def summarize(cfg: dict, articles: list[dict], transport=None) -> tuple[list[dic
     if extra:
         sys_prompt += f"\n\n额外要求：{extra}"
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
-    payload = {
+    payload: dict = {
         "model": model,
         "messages": [{"role": "system", "content": sys_prompt}, {"role": "user", "content": "\n".join(lines)}],
     }
     if not _no_temperature(model):
         payload["temperature"] = 0.3
-    with httpx.Client(timeout=timeout, transport=transport) as c:
+    if cfg.get("disable_thinking", True):
+        payload["reasoning_effort"] = "none"
+    with httpx.Client(timeout=_client_timeout(timeout), transport=transport) as c:
         r = _post_chat(c, endpoint(base_url), headers, payload)
     if r.status_code >= 400:
-        raise AIError(f"AI 接口返回 HTTP {r.status_code}：{_extract_error(r)}")
+        raise AIError(_http_err_msg(r))
     try:
         content = _extract_content(r.json())
     except AIError:

@@ -96,6 +96,10 @@
               </div>
             </div>
             <div class="field">
+              <label class="sw-row"><input type="checkbox" v-model="aiCfg.disable_thinking" />{{ t('ai.disableThinking') }}</label>
+              <small>{{ t('ai.disableThinkingHint') }}</small>
+            </div>
+            <div class="field">
               <label for="ai-prompt">{{ t('ai.prompt') }}</label>
               <textarea id="ai-prompt" class="input" rows="3" v-model="aiCfg.prompt" :placeholder="t('ai.promptPh')" maxlength="1000" />
             </div>
@@ -109,6 +113,7 @@
             <p v-if="err" class="err" role="alert">{{ err }}</p>
             <p v-if="okMsg" class="okc small" role="status">{{ okMsg }}</p>
             <div class="acts">
+              <button type="button" class="btn" :disabled="!!busy" @click="checkAI">{{ busy === 'check' ? t('ai.checking') : t('ai.check') }}</button>
               <button type="button" class="btn" :disabled="!!busy" @click="testAI">{{ busy === 'test' ? t('common.testing') : t('ai.test') }}</button>
               <button class="btn primary" :disabled="!!busy">{{ t('common.save') }}</button>
             </div>
@@ -232,6 +237,13 @@ async function fetchModels() {
       okMsg.value = t('ai.modelsOk', { n: aiModels.value.length })
     }
   }, 'models', null)
+}
+async function checkAI() {
+  await run(async () => {
+    const r = await http.post('/settings/ai/check', aiCfg.value, { timeout: 45000 })
+    const s = ((r.latency_ms || 0) / 1000).toFixed(1)
+    okMsg.value = t('ai.checkOk', { m: r.model || aiCfg.value.model, s })
+  }, 'check', null)
 }
 async function testAI() {
   aiPoints.value = []

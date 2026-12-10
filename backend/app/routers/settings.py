@@ -101,6 +101,7 @@ class AIIn(BaseModel):
     prompt: str = Field("", max_length=1000)
     timeout: int = Field(180, ge=15, le=600)
     max_articles: int = Field(80, ge=10, le=200)
+    disable_thinking: bool = True
 
 
 def _ai_cfg(req: AIIn) -> dict:
@@ -129,6 +130,16 @@ def put_ai(req: AIIn, db: Session = Depends(get_db)):
     v = prefs.put(db, "ai", cfg)
     db.commit()
     return prefs.masked("ai", v)
+
+
+@router.post("/settings/ai/check")
+def check_ai(req: AIIn):
+    """快速测试接口地址、API Key 和模型名是否填写正确"""
+    _url_ok(req.base_url, "接口地址")
+    try:
+        return ai.check_connection(_ai_cfg(req))
+    except ai.AIError as e:
+        raise HTTPException(400, str(e))
 
 
 @router.post("/settings/ai/models")
