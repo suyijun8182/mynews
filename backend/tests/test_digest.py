@@ -59,6 +59,13 @@ def test_summary_drops_repeated_title():
     assert x["summary"] == "释放长期资金约一万亿元。"
 
 
+def test_freshrss_blocks_non_http_urls():
+    bad = item(1, 1, url="javascript:alert(1)")
+    assert freshrss.parse_item(bad)["url"] == ""
+    fallback = {**bad, "alternate": [{"href": "https://safe.example/1"}]}
+    assert freshrss.parse_item(fallback)["url"] == "https://safe.example/1"
+
+
 def test_api_base():
     assert freshrss.api_base("rss.example.com:8443/") == "https://rss.example.com:8443/api/greader.php"
     assert freshrss.api_base("https://x.com/i/") == "https://x.com/api/greader.php"
@@ -279,9 +286,97 @@ def test_ai_parse_fallback():
         3, valid_categories={"科技"},
     )
     assert pts == [{"text": "a", "refs": [2]}] and cats == {"科技": "总结内容"}
+    # 推理模型带 <think>{干扰}</think> 以及模板预填导致的孤立 </think> 都能准确提取后面的合法 JSON
+    pts2, cats2 = ai.parse_summary(
+        '<think>先想一下格式 {"draft": [1, 2]}</think>\n{"points": [{"text": "真正要点", "refs": [1]}], "categories": {"科技": "真总结"}}',
+        3, valid_categories={"科技"},
+    )
+    assert pts2 == [{"text": "真正要点", "refs": [1]}] and cats2 == {"科技": "真总结"}
+    pts3, cats3 = ai.parse_summary(
+        '先分析一下 {"draft": 1}\n</think>\n{"points": [{"text": "孤立闭合标签要点", "refs": [2]}], "categories": {"科技": "孤立闭合总结"}}',
+        3, valid_categories={"科技"},
+    )
+    assert pts3 == [{"text": "孤立闭合标签要点", "refs": [2]}] and cats3 == {"科技": "孤立闭合总结"}
     assert ai.parse_points("```json\n[{\"text\": \"a\", \"refs\": [\"2\", 5]}]\n```", 3) == [{"text": "a", "refs": [2]}]
     assert ai.parse_points("1. 第一条\n2、第二条\n- 第三条", 3) == [{"text": "第一条", "refs": []}, {"text": "第二条", "refs": []},
                                                                 {"text": "第三条", "refs": []}]
+
+
+def test_ai_local_qwen_limits_reasoning_truncation_and_timeout(monkeypatch):
+    import httpx
+    from app import ai
+    monkeypatch.setattr(ai, "RETRY_DELAY", 0)
+    # 1. max_articles 生效（限制送入文章条数）
+    tr = ai_transport()
+    arts = [{"title": f"新闻{i}", "category": "科技", "url": ""} for i in range(30)]
+    _, picked, _ = ai.summarize({"base_url": "http://127.0.0.1:8080/v1", "api_key": "",
+                                 "model": "qwen4-35b-a3b-unbound", "max_articles": 12, "timeout": 240}, arts, transport=tr)
+    assert len(picked) == 12
+    # 2. reasoning_content 占满输出导致 content 为空：给出明确诊断提示
+    empty_content = httpx.MockTransport(lambda req: httpx.Response(
+        200, json={"choices": [{"message": {"content": "", "reasoning_content": "思考了很久..."}}]}))
+    with pytest.raises(ai.AIError, match="思考过程耗尽输出长度"):
+        ai.summarize({"base_url": "http://127.0.0.1:8080/v1", "model": "qwen4-35b-a3b-unbound"}, arts[:2], transport=empty_content)
+    # 3. ReadTimeout 不重试，避免本地 GPU 重复排队
+    n_calls = []
+
+    def slow(req):
+        n_calls.append(1)
+        raise httpx.ReadTimeout("slow")
+
+    with pytest.raises(ai.AIError, match="超时"):
+        ai.summarize({"base_url": "http://127.0.0.1:8080/v1", "model": "qwen4-35b-a3b-unbound"}, arts[:2],
+                     transport=httpx.MockTransport(slow))
+    assert len(n_calls) == 1
+
+
+def test_ai_reasoning_temp_retry_and_models(monkeypatch):
+    import httpx
+    from app import ai
+    monkeypatch.setattr(ai, "RETRY_DELAY", 0)
+    calls = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path.endswith("/models"):
+            return httpx.Response(200, json={"data": [{"id": "gpt-4o-mini"}, {"id": "o3-mini"}, {"id": "gpt-4o-mini"}]})
+        body = json.loads(req.content)
+        calls.append(body)
+        if len(calls) == 1 and "temperature" in body:
+            return httpx.Response(400, json={"error": {"message": "temperature is not supported for this model"}})
+        if len(calls) == 2 and body["model"] == "flaky":
+            return httpx.Response(503, text="overloaded")
+        return httpx.Response(200, json={"choices": [{"message": {"content": '{"points": [{"text": "ok", "refs": [1]}]}'}}]})
+
+    tr = httpx.MockTransport(handler)
+    # 1. 模型列表拉取（自动去掉 /chat/completions 后缀）
+    models = ai.list_models({"base_url": "https://api.openai.com/v1/chat/completions", "api_key": "sk-1"}, transport=tr)
+    assert models == ["gpt-4o-mini", "o3-mini"]
+    # 2. 不支持 temperature 的自定义模型会自动去掉 temperature 重试一次
+    pts, _, _ = ai.summarize({"base_url": "https://api.openai.com/v1", "api_key": "sk-1", "model": "custom"},
+                             [{"title": "A", "category": "科技", "url": ""}], transport=tr)
+    assert pts == [{"text": "ok", "refs": [1]}] and "temperature" in calls[0] and "temperature" not in calls[1]
+    # 3. 已知推理模型默认不传 temperature
+    calls.clear()
+    ai.summarize({"base_url": "https://api.openai.com/v1", "api_key": "sk-1", "model": "o3-mini"},
+                 [{"title": "A", "category": "科技", "url": ""}], transport=tr)
+    assert "temperature" not in calls[0]
+    # 4. 503 瞬态错误自动重试
+    calls.clear()
+    calls.append({"dummy": True})   # 让下次请求是 len(calls)==2 触发一次 503，第三次成功
+    pts, _, _ = ai.summarize({"base_url": "https://api.openai.com/v1", "api_key": "sk-1", "model": "flaky"},
+                             [{"title": "A", "category": "科技", "url": ""}], transport=tr)
+    assert pts == [{"text": "ok", "refs": [1]}]
+
+
+def test_ai_prioritizes_deduplicated_highlights():
+    sections = [{"category": "科技", "items": [
+        {"id": "1", "title": "重复新闻", "summary": "s1"},
+        {"id": "2", "title": "重复新闻", "summary": "s2"},
+        {"id": "3", "title": "另一条重要新闻", "summary": "s3"},
+    ]}]
+    high = [{"category": "科技", "items": [{"id": "3"}, {"id": "1"}]}]
+    ordered = digest._ai_articles(sections, high)
+    assert [x["id"] for x in ordered] == ["3", "1", "2"] and ordered[0]["summary"] == "s3"
 
 
 # ---------------- 清理 ----------------

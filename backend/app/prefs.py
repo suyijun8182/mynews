@@ -22,7 +22,8 @@ _PREFIX = "enc:"
 DEFAULTS: dict[str, dict] = {
     "freshrss": {"url": "", "username": "", "api_password": "", "categories": []},
     "schedule": {"morning_on": True, "morning": "08:00", "evening_on": True, "evening": "20:00", "per_category": 8},
-    "ai": {"enabled": False, "base_url": "https://api.openai.com/v1", "api_key": "", "model": "gpt-4o-mini", "prompt": ""},
+    "ai": {"enabled": False, "base_url": "https://api.openai.com/v1", "api_key": "", "model": "gpt-4o-mini",
+           "prompt": "", "timeout": 180, "max_articles": 80},
     "site": {"public_url": "", "retention_days": 10},
 }
 SECRETS = {"freshrss": {"api_password"}, "ai": {"api_key"}}

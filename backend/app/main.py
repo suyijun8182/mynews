@@ -41,6 +41,15 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="MyNews", version=__version__, lifespan=lifespan)
 
 
+@app.middleware("http")
+async def _security_headers(request: Request, call_next):
+    resp = await call_next(request)
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("X-Frame-Options", "DENY")
+    resp.headers.setdefault("Referrer-Policy", "no-referrer")
+    return resp
+
+
 @app.exception_handler(Exception)
 async def _unhandled(request: Request, exc: Exception):
     # 详情只进日志；返回给客户端的只有异常类型，避免带出内部路径 / SQL 等信息
@@ -54,7 +63,7 @@ for r in (setup.router, auth.router, settings.router, issues.router):
 
 @app.get("/api/health")
 def health():
-    return {"ok": True, "version": __version__}
+    return {"ok": True, "version": __version__, "db": database.is_configured()}
 
 
 if os.path.isdir(FRONTEND_DIR):

@@ -7,8 +7,9 @@ export default {
   issue: {
     count: '{n} stories · {c} categories', none: 'No new articles in this issue.', points: 'Top stories', source: 'Source',
     aiFailed: 'AI summary failed: {e}. Showing local highlights.',
+    allCats: 'All', searchPh: 'Filter headlines, sources or summaries…', noMatch: 'No matching stories.',
   },
-  local: { title: 'Category highlights', all: 'All articles', lead: 'Similar reports are grouped locally into up to 8 events per category. Pushes contain representative headlines and links, without article excerpts or AI calls.', ranking: 'Events are ranked by publisher coverage, information content and freshness. Ads and reposts receive lower priority. All reports remain available on the web.' },
+  local: { title: 'Category highlights', all: 'All articles', reports: '{n} reports', lead: 'Similar reports are grouped locally into up to 8 events per category. Pushes contain representative headlines and links, without article excerpts or AI calls.', ranking: 'Events are ranked by publisher coverage, information content and freshness. Ads and reposts receive lower priority. All reports remain available on the web.' },
   time: { now: 'just now', min: '{n} min ago', hour: '{n} h ago', day: '{n} d ago' },
   common: { loading: 'Loading…', save: 'Save', saved: 'Saved', saving: 'Saving…', testing: 'Testing…', cancel: 'Cancel', delete: 'Delete' },
   home: {
@@ -25,7 +26,7 @@ export default {
   },
   history: {
     title: 'Push history', hint: 'Last {n} days are kept', issue: 'Issue', window: 'Time range', count: 'Stories', channels: 'Delivery',
-    empty: 'No new articles, not sent', noChannel: 'No channel', again: 'Send again', retry: 'Retry failed channels', none: 'No issues yet.',
+    empty: 'No new articles, not sent', noChannel: 'No channel', again: 'Send again', retry: 'Retry failed channels', none: 'No issues yet.', aiTag: 'AI summary',
   },
   public: { note: 'read-only link from a push message', gone: 'This link is invalid, or the issue has expired.' },
   fresh: {
@@ -49,9 +50,13 @@ export default {
   ai: {
     lead: 'Summarize each issue via any OpenAI-compatible API (OpenAI, DeepSeek, Qwen, Kimi, local Ollama, etc.): adds 5–8 "Top stories" plus a brief summary per category. Falls back to local highlights when disabled or on failure.',
     enable: 'Enable AI summary', presets: 'Presets:', url: 'API base URL',
-    urlHint: 'Supports either a /v1 base URL or a full /chat/completions endpoint, e.g. https://api.openai.com/v1.',
+    urlHint: 'Enter a /v1 base URL or full /chat/completions URL. In Docker, use your host LAN IP or host.docker.internal for local models.',
     keyHint: 'Optional for local/LAN services like Ollama. Saved keys are masked with "…" and kept if unchanged.',
-    model: 'Model', prompt: 'Extra prompt instructions (optional)',
+    model: 'Model', fetchModels: 'Fetch models', fetchingModels: 'Fetching…',
+    modelsOk: 'Loaded {n} available models. Pick one in the model input.', modelsPicked: 'Loaded and selected model: {m}.',
+    timeout: 'Timeout (seconds)', timeoutHint: '180–300 s is recommended for local 35B or reasoning models.',
+    maxArticles: 'Max articles sent to AI', maxArticlesHint: 'Deduplicated highlights are sent first; 60–80 works best for local models.',
+    prompt: 'Extra prompt instructions (optional)',
     promptPh: 'e.g. Focus on tech and macro news; keep summaries extra concise. Leave blank for the default prompt.',
     test: 'Test with sample news', testOk: 'Connection works. Sample AI summary below.', testCats: 'Category summaries',
     fallbackTitle: 'Local category highlights (default & fallback)',

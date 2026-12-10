@@ -99,6 +99,8 @@ class AIIn(BaseModel):
     api_key: str = Field("", max_length=500)
     model: str = Field("", max_length=128)
     prompt: str = Field("", max_length=1000)
+    timeout: int = Field(180, ge=15, le=600)
+    max_articles: int = Field(80, ge=10, le=200)
 
 
 def _ai_cfg(req: AIIn) -> dict:
@@ -127,6 +129,16 @@ def put_ai(req: AIIn, db: Session = Depends(get_db)):
     v = prefs.put(db, "ai", cfg)
     db.commit()
     return prefs.masked("ai", v)
+
+
+@router.post("/settings/ai/models")
+def list_ai_models(req: AIIn):
+    """从 OpenAI 兼容 /models 拉取模型列表（支持未保存配置与遮挡 Key）"""
+    _url_ok(req.base_url, "接口地址")
+    try:
+        return {"ok": True, "models": ai.list_models(_ai_cfg(req))}
+    except ai.AIError as e:
+        raise HTTPException(400, str(e))
 
 
 @router.post("/settings/ai/test")

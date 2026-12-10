@@ -110,6 +110,35 @@ def _format_ai_points(points: list[dict], picked: list[dict]) -> list[dict]:
                                          for r in p["refs"]]} for p in points]
 
 
+def _ai_articles(sections: list[dict], high: list[dict] | None = None) -> list[dict]:
+    """构造喂给 AI 的文章列表：优先放各分类去重精选的代表报道（带完整摘要），其余补位，提升覆盖面"""
+    by_id: dict[str, dict] = {}
+    all_rows: list[dict] = []
+    for s in sections:
+        cat = s.get("category") or UNCATEGORIZED
+        for item in s.get("items") or []:
+            row = {**item, "category": cat}
+            all_rows.append(row)
+            if item.get("id") is not None:
+                by_id[str(item["id"])] = row
+    ordered: list[dict] = []
+    seen: set[str] = set()
+    for s in high or []:
+        for h in s.get("items") or []:
+            hid = str(h.get("id")) if h.get("id") is not None else ""
+            if hid and hid in by_id and hid not in seen:
+                seen.add(hid)
+                ordered.append(by_id[hid])
+    for row in all_rows:
+        rid = str(row.get("id")) if row.get("id") is not None else ""
+        if rid and rid in seen:
+            continue
+        if rid:
+            seen.add(rid)
+        ordered.append(row)
+    return ordered
+
+
 def build(db, kind: str, start: int, end: int, ai_transport=None) -> dict:
     """生成一期的内容（不存库）：{kind, window, total, sections, highlights, ai_points, ai_categories, ai_error}"""
     arts = collect(db, start, end)
@@ -121,7 +150,7 @@ def build(db, kind: str, start: int, end: int, ai_transport=None) -> dict:
     if cfg.get("enabled") and arts:
         try:
             points, picked, categories = ai.summarize(
-                cfg, [{**_item(a), "category": a.category} for a in arts], transport=ai_transport)
+                cfg, _ai_articles(data["sections"], data["highlights"]), transport=ai_transport)
             data["ai_points"] = _format_ai_points(points, picked) or None
             data["ai_categories"] = categories or None
         except ai.AIError as e:
@@ -165,8 +194,8 @@ def summarize_issue(db, it: Issue, ai_transport=None) -> dict:
     """对已生成的一期手动执行 / 刷新 AI 总结并写回数据库"""
     content = json.loads(it.content or "{}")
     sections = content.get("sections") or []
-    articles = [{**item, "category": s.get("category") or UNCATEGORIZED}
-                for s in sections for item in (s.get("items") or [])]
+    high = content.get("highlights") if content.get("highlights") is not None else highlights.select(sections, it.window_end)
+    articles = _ai_articles(sections, high)
     if not articles:
         return issue_dict(it)
     points, picked, categories = ai.summarize(prefs.get("ai"), articles, transport=ai_transport)

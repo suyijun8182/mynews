@@ -27,7 +27,7 @@
           <button v-if="!previewing && cur.total && ov && ov.ai" class="btn sm" :disabled="!!busy" @click="summarize">
             <Bot :size="16" aria-hidden="true" />{{ busy === 'ai' ? t('home.summarizing') : t('home.summarize') }}</button>
           <button class="btn sm" :disabled="!!busy" @click="preview"><Eye :size="16" aria-hidden="true" />{{ busy === 'preview' ? t('common.loading') : t('home.preview') }}</button>
-          <button class="btn sm primary" :disabled="busy || !ov || !ov.channels.length" @click="push">
+          <button class="btn sm primary" :disabled="!!busy || !ov || !ov.channels.length" @click="push">
             <Send :size="16" aria-hidden="true" />{{ busy === 'push' ? t('home.pushing') : t('home.push') }}</button>
         </template>
         <template #status>
@@ -44,7 +44,7 @@
         <p class="muted">{{ t('home.noIssueHint', { m: nextText }) }}</p>
         <div class="acts">
           <button class="btn" :disabled="!!busy" @click="preview"><Eye :size="16" aria-hidden="true" />{{ busy === 'preview' ? t('common.loading') : t('home.preview') }}</button>
-          <button class="btn primary" :disabled="busy || !ov || !ov.channels.length" @click="push"><Send :size="16" aria-hidden="true" />{{ t('home.push') }}</button>
+          <button class="btn primary" :disabled="!!busy || !ov || !ov.channels.length" @click="push"><Send :size="16" aria-hidden="true" />{{ t('home.push') }}</button>
         </div>
       </div>
       <div v-else class="empty">{{ t('common.loading') }}</div>
@@ -85,7 +85,7 @@ function flash(ok, text) { msgOk.value = ok; msg.value = text }
 async function open(id) {
   previewing.value = false
   if (route.params.id !== String(id)) router.replace({ name: 'issue', params: { id } })
-  cur.value = await http.get(`/issues/${id}`)
+  try { cur.value = await http.get(`/issues/${id}`) } catch (e) { flash(false, e.message) }
 }
 function go(i) { if (list.value[i]) open(list.value[i].id) }
 
@@ -102,7 +102,7 @@ async function preview() {
   msg.value = ''
   try {
     if (!previewing.value) saved.value = cur.value
-    cur.value = await http.post('/issues/preview', { kind: 'manual' }, { timeout: 180000 })
+    cur.value = await http.post('/issues/preview', { kind: 'manual' }, { timeout: 630000 })
     previewing.value = true
   } catch (e) { flash(false, e.message) } finally { busy.value = '' }
 }
@@ -113,7 +113,7 @@ async function summarize() {
   busy.value = 'ai'
   msg.value = ''
   try {
-    cur.value = await http.post(`/issues/${cur.value.id}/summarize`, null, { timeout: 180000 })
+    cur.value = await http.post(`/issues/${cur.value.id}/summarize`, null, { timeout: 630000 })
     flash(true, t('home.summarized'))
   } catch (e) { flash(false, e.message) } finally { busy.value = '' }
 }
@@ -122,11 +122,12 @@ async function push() {
   busy.value = 'push'
   msg.value = ''
   try {
-    const r = await http.post('/issues/push', { kind: 'manual' }, { timeout: 300000 })
+    const r = await http.post('/issues/push', { kind: 'manual' }, { timeout: 630000 })
+    previewing.value = false
     flash(r.status !== 'failed', r.total ? t('home.pushed.' + r.status, { n: r.total }) : t('home.pushedEmpty'))
-    list.value = await http.get('/issues', { params: { limit: 60 } })
-    ov.value = await http.get('/overview')
+    ;[list.value, ov.value] = await Promise.all([http.get('/issues', { params: { limit: 60 } }), http.get('/overview')])
     if (r.total) await open(r.id)
+    else if (saved.value) cur.value = saved.value
   } catch (e) { flash(false, e.message) } finally { busy.value = '' }
 }
 

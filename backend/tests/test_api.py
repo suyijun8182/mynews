@@ -19,6 +19,11 @@ def login(c):
 
 def test_auth_flow(db):
     with TestClient(app) as c:
+        hp = c.get("/api/health")
+        assert hp.status_code == 200 and hp.json()["db"] is True
+        assert hp.headers["x-content-type-options"] == "nosniff"
+        assert hp.headers["x-frame-options"] == "DENY"
+        assert hp.headers["referrer-policy"] == "no-referrer"
         assert c.get("/api/overview").status_code == 401
         assert c.get("/api/setup/status").json()["configured"] is True
         h = login(c)
@@ -126,12 +131,17 @@ def test_ai_settings_test_and_issue_summarize(db, monkeypatch):
         assert c.get("/api/overview", headers=h).json()["ai"] is True
         # 改了接口地址仍提交遮挡 Key：拒绝
         assert c.put("/api/settings/ai", headers=h, json={**r, "base_url": "https://evil.example.com/v1"}).status_code == 400
-        # 本地 Ollama 允许不填 API Key
+        # 本地 Ollama / llama.cpp / vLLM 允许不填 API Key，支持自定义超时和最大文章数
         loc = c.put("/api/settings/ai", headers=h, json={"enabled": True, "base_url": "http://127.0.0.1:11434/v1",
-                                                         "api_key": "", "model": "qwen2.5:7b"})
+                                                         "api_key": "", "model": "qwen4-35b-a3b-unbound",
+                                                         "timeout": 300, "max_articles": 60})
         assert loc.status_code == 200 and loc.json()["enabled"] is True
+        assert loc.json()["timeout"] == 300 and loc.json()["max_articles"] == 60
 
-        # 测试接口
+        # 测试接口与模型列表拉取
+        monkeypatch.setattr(ai, "list_models", lambda cfg, transport=None: ["gpt-4o-mini", "deepseek-chat"])
+        m = c.post("/api/settings/ai/models", headers=h, json=loc.json())
+        assert m.status_code == 200 and m.json() == {"ok": True, "models": ["gpt-4o-mini", "deepseek-chat"]}
         monkeypatch.setattr(
             ai, "summarize",
             lambda cfg, arts, transport=None: (
@@ -144,15 +154,24 @@ def test_ai_settings_test_and_issue_summarize(db, monkeypatch):
         assert t.status_code == 200
         assert t.json() == {"ok": True, "points": [{"text": "AI 要点", "refs": [1]}], "categories": {"科技": "科技分类总结"}}
 
-        # 对已有期别手动生成 AI 总结，公开页也返回分类总结
+        # 对已有期别手动生成 AI 总结，列表 has_ai 与公开页同步更新
         prefs.put(db, "ai", {"enabled": False, "base_url": "http://127.0.0.1:11434/v1", "api_key": "", "model": "qwen2.5:7b"})
         prefs.put(db, "freshrss", {"url": "https://rss.example.com", "username": "me", "api_password": "apipass", "categories": []})
         db.commit()
         fake = FakeFreshRSS([item(1, int(time.time()) - 600, title="新发布", cat="科技")])
         it = digest.run(db, "manual", client=fake.client())
+        assert c.get("/api/issues", headers=h).json()[0]["has_ai"] is False
         s = c.post(f"/api/issues/{it.id}/summarize", headers=h)
         assert s.status_code == 200
         body = s.json()
         assert body["ai_points"][0]["text"] == "AI 要点" and body["ai_categories"] == {"科技": "科技分类总结"}
+        assert c.get("/api/issues", headers=h).json()[0]["has_ai"] is True
         pub = c.get(f"/api/public/issues/{it.id}", params={"t": it.token}).json()
         assert pub["ai_points"][0]["text"] == "AI 要点" and pub["ai_categories"] == {"科技": "科技分类总结"}
+
+        # 并发立即推送返回 409
+        from app import scheduler
+        notify.save_config(db, {"bark": {"enabled": True, "urls": ["https://api.day.app/K"]}})
+        db.commit()
+        monkeypatch.setattr(scheduler, "run_issue", lambda kind, wait=True: (_ for _ in ()).throw(scheduler.Busy("busy")))
+        assert c.post("/api/issues/push", headers=h, json={"kind": "manual"}).status_code == 409

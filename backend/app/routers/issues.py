@@ -23,7 +23,7 @@ def _deliveries(db, issue_id: int) -> list[dict]:
 
 def _summary(it: Issue) -> dict:
     return {"id": it.id, "kind": it.kind, "window_start": it.window_start, "window_end": it.window_end,
-            "created": it.created, "total": it.total, "status": it.status}
+            "created": it.created, "total": it.total, "status": it.status, "has_ai": bool(it.ai_points)}
 
 
 @router.get("/overview", dependencies=auth)
@@ -88,7 +88,9 @@ def push_now(req: KindIn):
     if not notify.enabled_types():
         raise HTTPException(400, "还没有启用任何推送渠道：请先到 设置 → 推送渠道 配置")
     try:
-        it = scheduler.run_issue(req.kind)
+        it = scheduler.run_issue(req.kind, wait=False)
+    except scheduler.Busy as e:
+        raise HTTPException(409, str(e))
     except freshrss.FreshRSSError as e:
         raise HTTPException(502, str(e))
     return _summary(it)

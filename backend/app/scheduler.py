@@ -20,13 +20,21 @@ def _safe(fn, name):
     return run
 
 
-def run_issue(kind: str):
-    """生成并推送一期；返回这一期"""
-    with _run_lock:
+class Busy(RuntimeError):
+    """已有一次生成或推送在进行中（路由层转成 HTTP 409）"""
+
+
+def run_issue(kind: str, wait: bool = True):
+    """生成并推送一期；返回这一期。wait=False 时并发调用立即抛 Busy"""
+    if not _run_lock.acquire(blocking=wait):
+        raise Busy("正在生成或推送一期新闻，请稍候")
+    try:
         with database.session() as db:
             it = digest.run(db, kind)
             print(f"[digest] {digest.KIND_NAME.get(kind, kind)} #{it.id}：{it.total} 条，状态 {it.status}", flush=True)
             return it
+    finally:
+        _run_lock.release()
 
 
 def _job(kind: str):

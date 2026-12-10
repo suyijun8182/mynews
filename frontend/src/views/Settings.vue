@@ -75,8 +75,24 @@
                 <small>{{ t('ai.keyHint') }}</small>
               </div>
               <div class="field">
-                <label for="ai-model">{{ t('ai.model') }}</label>
-                <input id="ai-model" class="input addr" v-model.trim="aiCfg.model" placeholder="gpt-4o-mini" />
+                <div class="lbl-row">
+                  <label for="ai-model">{{ t('ai.model') }}</label>
+                  <button type="button" class="link-btn" :disabled="!!busy" @click="fetchModels">{{ busy === 'models' ? t('ai.fetchingModels') : t('ai.fetchModels') }}</button>
+                </div>
+                <input id="ai-model" class="input addr" list="ai-models" v-model.trim="aiCfg.model" placeholder="gpt-4o-mini" />
+                <datalist id="ai-models"><option v-for="m in aiModels" :key="m" :value="m" /></datalist>
+              </div>
+            </div>
+            <div class="two">
+              <div class="field">
+                <label for="ai-timeout">{{ t('ai.timeout') }}</label>
+                <input id="ai-timeout" class="input" type="number" min="15" max="600" v-model.number="aiCfg.timeout" />
+                <small>{{ t('ai.timeoutHint') }}</small>
+              </div>
+              <div class="field">
+                <label for="ai-max">{{ t('ai.maxArticles') }}</label>
+                <input id="ai-max" class="input" type="number" min="10" max="200" v-model.number="aiCfg.max_articles" />
+                <small>{{ t('ai.maxArticlesHint') }}</small>
               </div>
             </div>
             <div class="field">
@@ -161,6 +177,7 @@ const PRESETS = [
   { name: '通义千问', base_url: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-plus' },
   { name: 'Kimi', base_url: 'https://api.moonshot.cn/v1', model: 'moonshot-v1-8k' },
   { name: 'Ollama', base_url: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:7b' },
+  { name: 'llama.cpp / vLLM', base_url: 'http://127.0.0.1:8080/v1', model: '' },
 ]
 const tab = computed(() => (TABS.some(x => x.id === route.params.tab) ? route.params.tab : 'freshrss'))
 const busy = ref('')
@@ -200,13 +217,28 @@ async function saveSched() { await run(async () => { sched.value = await http.pu
 const aiCfg = ref(null)
 const aiPoints = ref([])
 const aiCats = ref({})
+const aiModels = ref([])
 function preset(p) { Object.assign(aiCfg.value, { base_url: p.base_url, model: p.model }) }
 async function saveAI() { await run(async () => { aiCfg.value = await http.put('/settings/ai', aiCfg.value) }) }
+async function fetchModels() {
+  await run(async () => {
+    const r = await http.post('/settings/ai/models', aiCfg.value, { timeout: 30000 })
+    aiModels.value = r.models || []
+    if (aiModels.value.length === 1) {
+      aiCfg.value.model = aiModels.value[0]
+      okMsg.value = t('ai.modelsPicked', { m: aiModels.value[0] })
+    } else {
+      if (!aiCfg.value.model && aiModels.value.length) aiCfg.value.model = aiModels.value[0]
+      okMsg.value = t('ai.modelsOk', { n: aiModels.value.length })
+    }
+  }, 'models', null)
+}
 async function testAI() {
   aiPoints.value = []
   aiCats.value = {}
+  const ms = Math.max(((Number(aiCfg.value.timeout) || 180) + 30) * 1000, 180000)
   await run(async () => {
-    const r = await http.post('/settings/ai/test', aiCfg.value, { timeout: 120000 })
+    const r = await http.post('/settings/ai/test', aiCfg.value, { timeout: ms })
     aiPoints.value = r.points || []
     aiCats.value = r.categories || {}
   }, 'test', t('ai.testOk'))
@@ -242,6 +274,7 @@ async function loadTab(x) {
     else if (x === 'ai') {
       aiPoints.value = []
       aiCats.value = {}
+      aiModels.value = []
       aiCfg.value = await http.get('/settings/ai')
     }
     else if (x === 'system') {
@@ -279,6 +312,11 @@ watch(tab, loadTab, { immediate: true })
   border-top: 1px solid var(--rule); border-bottom: 1px solid var(--rule); }
 .all { font-weight: 600; }
 .presets { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.lbl-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.lbl-row label { font-size: 14px; color: var(--muted); }
+.link-btn { padding: 0; border: 0; background: transparent; color: var(--link); font: 500 13px/1.2 var(--sans); cursor: pointer; }
+.link-btn:hover { text-decoration: underline; text-underline-offset: 3px; }
+.link-btn:disabled { opacity: .45; cursor: not-allowed; text-decoration: none; }
 .ai-preview { display: flex; flex-direction: column; gap: 12px; padding: 12px 14px; background: var(--wash); border-left: 3px solid var(--rule-strong); }
 .points { margin: 0; padding: 0 0 0 22px; font-size: 14.5px; }
 .cat-sums { display: flex; flex-direction: column; gap: 4px; padding-top: 8px; border-top: 1px solid var(--rule); }

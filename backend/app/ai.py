@@ -4,18 +4,22 @@
 1. 5～8 条跨分类「今日要点」（带依据的文章编号，用来在消息和网页里附原文链接）；
 2. 每个分类的一两句核心总结（categories）。
 
-兼容不同模型输出：优先解析结构化 JSON 对象，其次兼容纯 JSON 数组，最后按行兜底拆分；
+兼容不同模型输出：过滤 <think> 推理块，使用 JSONDecoder 稳健提取 JSON 对象/数组，最后按行兜底拆分；
+兼容不支持自定义 temperature 的推理模型（o1/o3/o4/gpt-5/deepseek-reasoner），对瞬态错误自动重试 1 次；
 调用失败抛 AIError，由调用方记录错误后照常推送本地分类精选。
 """
 import ipaddress
 import json
 import re
+import time
 from urllib.parse import urlsplit
 
 import httpx
 
-MAX_INPUT = 150      # 最多给模型多少条（按分类轮流取，免得被某一个大分类占满）
-TIMEOUT = 90.0
+MAX_INPUT = 80       # 默认最多给模型多少条（优先去重精选，再按分类轮流补位，适配本地模型上下文）
+TIMEOUT = 180.0
+RETRY_DELAY = 1.5
+_RETRY_STATUSES = {429, 500, 502, 503, 504}
 
 PROMPT = """你是专业新闻编辑。下面是本期从订阅源收集的新闻，每行格式为「编号. [分类] 标题 —— 摘要」。
 请完成两项任务：
@@ -38,6 +42,16 @@ def endpoint(base_url: str) -> str:
     return u + "/chat/completions"
 
 
+def models_endpoint(base_url: str) -> str:
+    """推导 OpenAI 兼容的 /models 接口地址"""
+    u = (base_url or "").strip().rstrip("/")
+    if u.endswith("/chat/completions"):
+        u = u[: -len("/chat/completions")]
+    elif u.endswith("/models"):
+        return u
+    return u + "/models"
+
+
 def is_local_url(base_url: str) -> bool:
     """本地 / 局域网接口（如 Ollama、vLLM、LM Studio）可不填 API Key"""
     host = (urlsplit((base_url or "").strip()).hostname or "").lower()
@@ -52,14 +66,20 @@ def is_local_url(base_url: str) -> bool:
     return ip.is_private or ip.is_loopback or ip.is_link_local
 
 
-def _pick(articles: list[dict]) -> list[dict]:
+def _no_temperature(model: str) -> bool:
+    name = (model or "").strip().lower().rsplit("/", 1)[-1]
+    return bool(re.match(r"^(o[134](?:$|[-.])|gpt-5(?:$|[-.]))", name) or "reasoner" in name)
+
+
+def _pick(articles: list[dict], limit: int = MAX_INPUT) -> list[dict]:
+    limit = max(1, int(limit or MAX_INPUT))
     by_cat: dict[str, list] = {}
     for a in articles:
         by_cat.setdefault(a.get("category") or "", []).append(a)
     out, i = [], 0
-    while len(out) < MAX_INPUT and any(i < len(v) for v in by_cat.values()):
+    while len(out) < limit and any(i < len(v) for v in by_cat.values()):
         for v in by_cat.values():
-            if i < len(v) and len(out) < MAX_INPUT:
+            if i < len(v) and len(out) < limit:
                 out.append(v[i])
         i += 1
     return out
@@ -91,35 +111,51 @@ def _clean_categories(raw, valid: set[str] | None = None) -> dict[str, str]:
     return out
 
 
+def _strip_think(text: str) -> str:
+    """去掉 Qwen / DeepSeek-R1 等推理模型的 <think>...</think> 思考块（也兼容模板预填起始标签导致的孤立 </think>）"""
+    s = re.sub(r"(?is)<think>.*?</think>", "", text or "")
+    if "</think>" in s.lower():
+        s = re.split(r"(?i)</think>", s)[-1]
+    return s.strip()
+
+
+def _iter_json(s: str):
+    """用 JSONDecoder 逐个提取文本里合法的 JSON 对象或数组，避免贪婪正则被正文里的花括号破坏"""
+    dec = json.JSONDecoder()
+    i, n = 0, len(s)
+    while i < n:
+        ch = s[i]
+        if ch in "{[":
+            try:
+                obj, end = dec.raw_decode(s, i)
+                yield obj
+                i = end
+                continue
+            except ValueError:
+                pass
+        i += 1
+
+
 def parse_summary(text: str, n: int, valid_categories: set[str] | None = None) -> tuple[list[dict], dict[str, str]]:
-    """解析模型输出：优先 JSON 对象 {points, categories}；兼容 JSON 数组；最后按行拆分。"""
-    s = (text or "").strip()
+    """解析模型输出：过滤思考块 → 优先 JSON 对象 {points, categories} → 兼容 JSON 数组 → 按行拆分。"""
+    s = _strip_think(text)
     s = re.sub(r"^```(?:json)?\s*|\s*```$", "", s, flags=re.S).strip()
 
+    parsed = list(_iter_json(s))
     # 1. 优先尝试 JSON 对象
-    for m in (re.search(r"\{.*\}", s, re.S),):
-        if m:
-            try:
-                obj = json.loads(m.group(0))
-                if isinstance(obj, dict) and ("points" in obj or "categories" in obj):
-                    pts = _clean_points(obj.get("points") or [], n) if isinstance(obj.get("points"), list) else []
-                    cats = _clean_categories(obj.get("categories"), valid_categories)
-                    if pts or cats:
-                        return pts, cats
-            except (ValueError, TypeError):
-                pass
+    for obj in parsed:
+        if isinstance(obj, dict) and ("points" in obj or "categories" in obj):
+            pts = _clean_points(obj.get("points") or [], n) if isinstance(obj.get("points"), list) else []
+            cats = _clean_categories(obj.get("categories"), valid_categories)
+            if pts or cats:
+                return pts, cats
 
     # 2. 兼容旧格式 JSON 数组 [{"text": ..., "refs": [...]}]
-    m = re.search(r"\[.*\]", s, re.S)
-    if m:
-        try:
-            data = json.loads(m.group(0))
-            if isinstance(data, list):
-                pts = _clean_points(data, n)
-                if pts:
-                    return pts, {}
-        except (ValueError, TypeError):
-            pass
+    for obj in parsed:
+        if isinstance(obj, list):
+            pts = _clean_points(obj, n)
+            if pts:
+                return pts, {}
 
     # 3. 纯文本按行兜底
     lines = [re.sub(r"^\s*(\d+[.、)]|[-*•])\s*", "", ln).strip() for ln in s.splitlines()]
@@ -144,6 +180,66 @@ def _extract_error(r: httpx.Response) -> str:
     return (r.text or "")[:150]
 
 
+def _post_chat(client: httpx.Client, url: str, headers: dict, payload: dict) -> httpx.Response:
+    """发一次 /chat/completions：瞬态连接错误或 5xx/429 重试 1 次；ReadTimeout 不重试避免本地推理重复排队；
+    遇到 temperature 不支持自动去掉后重试"""
+    for attempt in range(2):
+        try:
+            r = client.post(url, headers=headers, json=payload)
+        except httpx.ReadTimeout as e:
+            raise AIError("AI 推理超时：可在「设置 → AI 总结」增大超时时间或减少送入文章数") from e
+        except httpx.HTTPError as e:
+            if attempt == 0:
+                if RETRY_DELAY > 0:
+                    time.sleep(RETRY_DELAY)
+                continue
+            raise AIError(f"连不上 AI 接口：{type(e).__name__}") from e
+        if r.status_code == 400 and "temperature" in payload and "temperature" in _extract_error(r).lower():
+            payload = {k: v for k, v in payload.items() if k != "temperature"}
+            continue
+        if r.status_code in _RETRY_STATUSES and attempt == 0:
+            if RETRY_DELAY > 0:
+                time.sleep(RETRY_DELAY)
+            continue
+        return r
+    raise AIError("AI 接口请求失败")
+
+
+def list_models(cfg: dict, transport=None) -> list[str]:
+    """从 OpenAI 兼容 /models 拉取可用模型 ID 列表"""
+    base_url = (cfg.get("base_url") or "").strip()
+    api_key = (cfg.get("api_key") or "").strip()
+    if not base_url or (not api_key and not is_local_url(base_url)):
+        raise AIError("请先填写接口地址和 API Key（本地 Ollama 可不填 Key）")
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+    try:
+        with httpx.Client(timeout=20.0, transport=transport) as c:
+            r = c.get(models_endpoint(base_url), headers=headers)
+    except httpx.HTTPError as e:
+        raise AIError(f"连不上 AI 接口：{type(e).__name__}") from e
+    if r.status_code >= 400:
+        raise AIError(f"获取模型列表失败（HTTP {r.status_code}）：{_extract_error(r)}")
+    try:
+        raw = r.json().get("data") or []
+    except (ValueError, AttributeError) as e:
+        raise AIError("模型列表返回格式不对（该服务可能不支持 /models 接口，请手动输入模型名）") from e
+    ids = sorted({str(m.get("id") or "").strip() for m in raw if isinstance(m, dict) and str(m.get("id") or "").strip()})
+    if not ids:
+        raise AIError("未获取到任何可用模型，请手动填写模型名")
+    return ids[:300]
+
+
+def _extract_content(data: dict) -> str:
+    msg = data["choices"][0]["message"]
+    content = msg.get("content")
+    if isinstance(content, list):
+        content = "".join(str(part.get("text") or "") for part in content if isinstance(part, dict))
+    text = str(content or "").strip()
+    if not text and (msg.get("reasoning_content") or msg.get("reasoning")):
+        raise AIError("模型思考过程耗尽输出长度，未生成正文总结（请提高服务端 max_tokens 或适当减少送入文章数）")
+    return text
+
+
 def summarize(cfg: dict, articles: list[dict], transport=None) -> tuple[list[dict], list[dict], dict[str, str]]:
     """返回 (今日要点, 交给模型的文章列表, 分类总结)：要点里的 refs 是文章列表的 1 起编号"""
     base_url = (cfg.get("base_url") or "").strip()
@@ -151,28 +247,33 @@ def summarize(cfg: dict, articles: list[dict], transport=None) -> tuple[list[dic
     model = (cfg.get("model") or "").strip()
     if not base_url or not model or (not api_key and not is_local_url(base_url)):
         raise AIError("AI 总结没有配置完整（接口地址、API Key、模型）")
-    picked = _pick(articles)
+    limit = max(10, min(int(cfg.get("max_articles") or MAX_INPUT), 200))
+    timeout = max(15.0, min(float(cfg.get("timeout") or TIMEOUT), 600.0))
+    picked = _pick(articles, limit)
     if not picked:
         return [], [], {}
     cats = {(a.get("category") or "未分类") for a in picked}
-    lines = [f"{i}. [{a.get('category') or '未分类'}] {a['title']} —— {a.get('summary') or ''}"[:300]
+    lines = [f"{i}. [{a.get('category') or '未分类'}] {a['title']} —— {a.get('summary') or ''}"[:240]
              for i, a in enumerate(picked, 1)]
     sys_prompt = PROMPT
     extra = (cfg.get("prompt") or "").strip()
     if extra:
         sys_prompt += f"\n\n额外要求：{extra}"
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
-    try:
-        with httpx.Client(timeout=TIMEOUT, transport=transport) as c:
-            r = c.post(endpoint(base_url), headers=headers, json={
-                "model": model, "temperature": 0.3,
-                "messages": [{"role": "system", "content": sys_prompt}, {"role": "user", "content": "\n".join(lines)}]})
-    except httpx.HTTPError as e:
-        raise AIError(f"连不上 AI 接口：{type(e).__name__}") from e
+    payload = {
+        "model": model,
+        "messages": [{"role": "system", "content": sys_prompt}, {"role": "user", "content": "\n".join(lines)}],
+    }
+    if not _no_temperature(model):
+        payload["temperature"] = 0.3
+    with httpx.Client(timeout=timeout, transport=transport) as c:
+        r = _post_chat(c, endpoint(base_url), headers, payload)
     if r.status_code >= 400:
         raise AIError(f"AI 接口返回 HTTP {r.status_code}：{_extract_error(r)}")
     try:
-        content = r.json()["choices"][0]["message"]["content"]
+        content = _extract_content(r.json())
+    except AIError:
+        raise
     except (ValueError, KeyError, IndexError, TypeError) as e:
         raise AIError("AI 接口返回格式不对（请确认是 OpenAI 兼容接口）") from e
     points, categories = parse_summary(content, len(picked), valid_categories=cats)

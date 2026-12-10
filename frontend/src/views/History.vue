@@ -8,7 +8,10 @@
           <th>{{ t('history.channels') }}</th><th /></tr></thead>
         <tbody>
           <tr v-for="r in rows" :key="r.id">
-            <td><router-link :to="{ name: 'issue', params: { id: r.id } }" class="kind">{{ md(r.window_end) }} {{ t('kind.' + r.kind) }}</router-link></td>
+            <td>
+              <router-link :to="{ name: 'issue', params: { id: r.id } }" class="kind">{{ md(r.window_end) }} {{ t('kind.' + r.kind) }}</router-link>
+              <span v-if="r.has_ai" class="ai-tag" :title="t('history.aiTag')"><Bot :size="13" aria-hidden="true" />AI</span>
+            </td>
             <td class="num muted">{{ span(r.window_start, r.window_end) }}</td>
             <td class="r num">{{ r.total }}</td>
             <td>
@@ -32,7 +35,7 @@
 </template>
 
 <script setup>
-import { Check, RotateCw, X } from '@lucide/vue'
+import { Bot, Check, RotateCw, X } from '@lucide/vue'
 import { onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import http from '../api.js'
@@ -48,8 +51,9 @@ const days = ref(10)
 
 async function load() {
   try {
-    rows.value = await http.get('/issues', { params: { limit: 200 } })
-    days.value = (await http.get('/settings/site')).retention_days
+    const [issues, site] = await Promise.all([http.get('/issues', { params: { limit: 200 } }), http.get('/settings/site')])
+    rows.value = issues
+    days.value = site.retention_days
   } catch (e) { msgOk.value = false; msg.value = e.message } finally { loaded.value = true }
 }
 
@@ -77,6 +81,8 @@ onMounted(load)
 .tbl td { padding: 12px 10px; border-bottom: 1px solid var(--rule); vertical-align: top; }
 .tbl .r { text-align: right; }
 .kind { font-family: var(--serif); font-weight: 600; color: var(--ink); white-space: nowrap; }
+.ai-tag { display: inline-flex; align-items: center; gap: 3px; margin-left: 8px; padding: 1px 6px; border: 1px solid var(--rule);
+  border-radius: 3px; font-size: 12px; color: var(--muted); vertical-align: middle; }
 .tag { margin-right: 10px; }
 .err { margin-top: 4px; overflow-wrap: anywhere; }
 </style>

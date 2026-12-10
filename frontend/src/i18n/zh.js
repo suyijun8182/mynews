@@ -7,8 +7,9 @@ export default {
   issue: {
     count: '共 {n} 条 · {c} 个分类', none: '这一期没有新文章。', points: '今日要点', source: '原文',
     aiFailed: 'AI 总结失败：{e}。本期展示本地分类精选。',
+    allCats: '全部', searchPh: '筛选标题、来源或摘要…', noMatch: '没有匹配的新闻。',
   },
-  local: { title: '分类要点', all: '全部新闻', lead: '自动在本地合并重复事件，每个类别最多精选 8 件事；只展示代表标题和阅读链接，不调用 AI，也不发送正文。', ranking: '综合来源覆盖、信息量和时效性排序，降低广告和重复转载的优先级。网页版保留全部报道。' },
+  local: { title: '分类要点', all: '全部新闻', reports: '{n} 篇报道', lead: '自动在本地合并重复事件，每个类别最多精选 8 件事；只展示代表标题和阅读链接，不调用 AI，也不发送正文。', ranking: '综合来源覆盖、信息量和时效性排序，降低广告和重复转载的优先级。网页版保留全部报道。' },
   time: { now: '刚刚', min: '{n} 分钟前', hour: '{n} 小时前', day: '{n} 天前' },
   common: { loading: '加载中…', save: '保存', saved: '已保存', saving: '保存中…', testing: '测试中…', cancel: '取消', delete: '删除' },
   home: {
@@ -24,7 +25,7 @@ export default {
   },
   history: {
     title: '推送历史', hint: '保留最近 {n} 天', issue: '期别', window: '时间范围', count: '条数', channels: '推送结果',
-    empty: '没有新文章，未推送', noChannel: '没有推送渠道', again: '再推一次', retry: '重推失败的渠道', none: '还没有任何一期。',
+    empty: '没有新文章，未推送', noChannel: '没有推送渠道', again: '再推一次', retry: '重推失败的渠道', none: '还没有任何一期。', aiTag: 'AI 总结',
   },
   public: { note: '只读链接，来自推送消息', gone: '链接无效，或这一期已超过保留天数被清理。' },
   fresh: {
@@ -48,9 +49,13 @@ export default {
   ai: {
     lead: '通过 OpenAI 兼容接口（OpenAI、DeepSeek、通义千问、Kimi、本地 Ollama 等）对每期新闻进行总结：生成 5～8 条「今日要点」以及各分类核心摘要；关闭或调用失败时照常推送本地分类精选。',
     enable: '开启 AI 新闻总结', presets: '常用预设：', url: '接口地址（Base URL）',
-    urlHint: '填 /v1 地址或完整 /chat/completions 地址均可，例如 https://api.openai.com/v1。',
+    urlHint: '填 /v1 地址或完整 /chat/completions 地址均可；Docker 访问宿主机本地模型请填局域网 IP 或 host.docker.internal。',
     keyHint: '本地 Ollama 等局域网服务可留空；已保存的密钥以「…」遮挡，原样提交即可沿用。',
-    model: '模型', prompt: '补充提示词（可选）',
+    model: '模型', fetchModels: '拉取模型', fetchingModels: '拉取中…',
+    modelsOk: '已拉取 {n} 个可用模型，可在模型输入框中选择。', modelsPicked: '已拉取并自动填入模型：{m}。',
+    timeout: '超时时间（秒）', timeoutHint: '本地 35B 等大模型或推理模型建议 180～300 秒。',
+    maxArticles: '最多送入文章数', maxArticlesHint: '优先送入去重后的精选报道；本地模型建议 60～80 条，兼顾速度与覆盖面。',
+    prompt: '补充提示词（可选）',
     promptPh: '例如：重点关注科技与财经动态，概括尽量精炼。留空则使用默认新闻编辑提示词。',
     test: '用示例新闻测试', testOk: '测试成功，下面是 AI 生成的总结示例。', testCats: '分类总结',
     fallbackTitle: '本地分类精选（默认与失败兜底）',

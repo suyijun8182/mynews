@@ -122,6 +122,12 @@ def clean_text(s: str, limit: int = SUMMARY_CHARS) -> str:
     return s if len(s) <= limit else s[:limit].rstrip() + "…"
 
 
+def safe_url(url: str) -> str:
+    """只允许 http(s) 链接，防止恶意订阅源注入 javascript: / data: 链接"""
+    u = (url or "").strip()
+    return u[:1000] if u.startswith(("http://", "https://")) else ""
+
+
 def parse_item(x: dict) -> dict | None:
     if not isinstance(x, dict) or not x.get("id"):
         return None
@@ -129,8 +135,10 @@ def parse_item(x: dict) -> dict | None:
     for k in ("canonical", "alternate"):
         for v in x.get(k) or []:
             if isinstance(v, dict) and v.get("href"):
-                link = v["href"]
-                break
+                cand = safe_url(str(v["href"]))
+                if cand:
+                    link = cand
+                    break
         if link:
             break
     cats = [c[len(LABEL):] for c in x.get("categories") or [] if str(c).startswith(LABEL)]
