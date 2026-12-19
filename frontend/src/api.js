@@ -1,5 +1,6 @@
 import axios from 'axios'
 import { reactive } from 'vue'
+import { setTimezone } from './format.js'
 import router from './router.js'
 
 export const auth = reactive({ token: read('mynews.token'), username: read('mynews.user') })
@@ -24,7 +25,10 @@ http.interceptors.request.use(cfg => {
   return cfg
 })
 
-http.interceptors.response.use(r => r.data, err => {
+http.interceptors.response.use(r => {
+  setTimezone(r.headers['x-timezone'])
+  return r.data
+}, err => {
   const url = err.config?.url || ''
   if (err.response?.status === 503 && !url.startsWith('/setup/')) {
     setupState.configured = false

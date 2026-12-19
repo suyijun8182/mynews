@@ -1,7 +1,7 @@
 // 推送渠道文案（照搬 EasySub / ROS-DPI）
 export default {
   "title": "Notification channels",
-  "hint": "Morning, evening and on-demand issues go to every enabled channel. Channels and fields match EasySub.",
+  "hint": "Morning, midday, evening and on-demand issues go to every enabled channel. Channels and fields match EasySub.",
   "save": "Save notifications",
   "test": "Test",
   "testing": "Sending…",

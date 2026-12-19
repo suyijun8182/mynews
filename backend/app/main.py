@@ -15,10 +15,11 @@ FRONTEND_DIR = os.environ.get("FRONTEND_DIR", os.path.join(os.path.dirname(__fil
 
 
 def _on_db_ready():
-    """数据库连接成功后（启动时或安装向导保存后）：建管理员、按保存的时间排早晚报"""
+    """数据库连接成功后（启动时或安装向导保存后）：建管理员、按保存的时间排早晚报、补发停机时错过的"""
     forget_secret()
     ensure_admin()
     scheduler.reschedule()
+    scheduler.catch_up_soon()
     print("[startup] 数据库已连接", flush=True)
 
 
@@ -47,6 +48,7 @@ async def _security_headers(request: Request, call_next):
     resp.headers.setdefault("X-Content-Type-Options", "nosniff")
     resp.headers.setdefault("X-Frame-Options", "DENY")
     resp.headers.setdefault("Referrer-Policy", "no-referrer")
+    resp.headers.setdefault("X-Timezone", get_settings().tz)     # 网页按推送所用的时区显示时间
     return resp
 
 

@@ -3,7 +3,7 @@ import nc from './nc.zh.js'
 export default {
   app: { name: '我的新闻', by: '维护者 suyijun8182 与 Claude Code' },
   nav: { label: '主导航', home: '本期', history: '历史', settings: '设置', lang: 'English', theme: '切换深浅色', logout: '退出登录' },
-  kind: { morning: '早报', evening: '晚报', manual: '即时推送' },
+  kind: { morning: '早报', noon: '午间报', evening: '晚报', manual: '即时推送' },
   issue: {
     count: '共 {n} 条 · {c} 个分类', none: '这一期没有新文章。', points: '今日要点', source: '原文',
     aiFailed: 'AI 总结失败：{e}。本期展示本地分类精选。',
@@ -13,19 +13,19 @@ export default {
   time: { now: '刚刚', min: '{n} 分钟前', hour: '{n} 小时前', day: '{n} 天前' },
   common: { loading: '加载中…', save: '保存', saved: '已保存', saving: '保存中…', testing: '测试中…', cancel: '取消', delete: '删除' },
   home: {
-    welcome: '欢迎使用我的新闻', needFresh: '先连接你的 FreshRSS，之后每天早晚会把订阅里的新闻汇总推送给你。', goFresh: '连接 FreshRSS',
-    noChannel: '还没有启用推送渠道，早晚报只会生成、不会推送。', goChannels: '去配置推送渠道',
+    welcome: '欢迎使用我的新闻', needFresh: '先连接你的 FreshRSS，之后每天早上、中午、晚上会把订阅里的新闻汇总推送给你。', goFresh: '连接 FreshRSS',
+    noChannel: '还没有启用推送渠道，各期只会生成、不会推送。', goChannels: '去配置推送渠道',
     older: '上一期', newer: '下一期', pick: '选择一期', exitPreview: '退出预览', preview: '预览', push: '立即推送', pushing: '推送中…',
-    previewTag: '预览，未推送', summarize: 'AI 总结', summarizing: '总结中…', summarized: '已更新本期 AI 总结。',
+    previewTag: '预览，未推送', summarize: 'AI 总结', summarizing: '总结中…', summarized: '已更新本期 AI 总结。', restore: '换回上一版总结', restored: '已换成另一版总结，再点一次可以换回来。',
     noIssue: '还没有生成过任何一期', noIssueHint: '下一次定时推送：{m}。也可以先预览或立即推送一期。',
-    noSchedule: '未开启早晚报',
+    noSchedule: '未开启定时推送',
     pushed: { sent: '已推送 {n} 条新闻。', partial: '已推送 {n} 条，部分渠道失败，详情见历史。', failed: '推送失败，详情见历史。',
       nochannel: '已生成 {n} 条，但没有可用的推送渠道。', empty: '没有新文章。' },
     pushedEmpty: '上一期之后没有新文章，没有推送。',
   },
   history: {
     title: '推送历史', hint: '保留最近 {n} 天', issue: '期别', window: '时间范围', count: '条数', channels: '推送结果',
-    empty: '没有新文章，未推送', noChannel: '没有推送渠道', again: '再推一次', retry: '重推失败的渠道', none: '还没有任何一期。', aiTag: 'AI 总结',
+    empty: '没有新文章，未推送', noChannel: '没有推送渠道', pending: '正在推送，或推送中断', again: '再推一次', retry: '重推失败的渠道', none: '还没有任何一期。', aiTag: 'AI 总结',
   },
   public: { note: '只读链接，来自推送消息', gone: '链接无效，或这一期已超过保留天数被清理。' },
   fresh: {
@@ -36,14 +36,14 @@ export default {
     how3: '回到这里填用户名和刚才的 API 密码。本项目只读取文章，不会改动已读状态。',
     test: '测试连接', ok: '连接成功，读到 {n} 个分类。',
   },
-  set: { tab: { freshrss: 'FreshRSS', categories: '分类', schedule: '早晚报', channels: '推送渠道', ai: 'AI 总结', system: '系统' } },
+  set: { tab: { freshrss: 'FreshRSS', categories: '分类', schedule: '推送时间', channels: '推送渠道', ai: 'AI 总结', system: '系统' } },
   cat: {
     lead: '选择要汇总哪些 FreshRSS 分类。不勾选任何分类就是全部汇总，新加的分类也会自动包含。',
     all: '全部分类', needFresh: '请先在 FreshRSS 页填写并保存连接信息。', uncat: '未分类',
   },
   sched: {
     lead: '到点自动汇总并推送。每篇文章只推一次；服务在推送时间停机的话，1 小时内恢复还会补发。',
-    cover: { morning: '覆盖前一天晚报之后到早报时间', evening: '覆盖早报之后到晚报时间', morning1: '覆盖过去 24 小时', evening1: '覆盖过去 24 小时' },
+    cover: '覆盖上一次定时推送之后到这一期', cover1: '覆盖过去 24 小时',
     next: '下次 {t}', per: '每个分类最多列几条', perHint: '每个类别最多精选 8 件事，只推送要点和链接；网页保留全部新闻。',
   },
   ai: {
@@ -54,9 +54,11 @@ export default {
     model: '模型', fetchModels: '拉取模型', fetchingModels: '拉取中…',
     modelsOk: '已拉取 {n} 个可用模型，可在模型输入框中选择。', modelsPicked: '已拉取并自动填入模型：{m}。',
     timeout: '超时时间（秒）', timeoutHint: '本地 35B 等大模型或推理模型建议 180～300 秒。',
-    maxArticles: '最多送入文章数', maxArticlesHint: '优先送入去重后的精选报道；本地模型建议 60～80 条，兼顾速度与覆盖面。',
+    maxArticles: '最多送入文章数', maxArticlesHint: '优先送入去重后的精选报道；本地模型可按上下文长度调低。',
     disableThinking: '关闭推理思考（加速总结，推荐）',
     disableThinkingHint: '向支持 reasoning_effort 的模型（如 Qwen / OpenAI 推理模型）关闭长思考以成倍提速；不支持的服务商会自动忽略。',
+    fulltext: '抓取新闻原文再总结（推荐）',
+    fulltextHint: '模型先从标题中选出重要新闻，再由本服务打开这些新闻的原网站读取正文，交给模型总结。抓不到的网站会改用订阅源自带的摘要。',
     check: '测试连接', checking: '检测中…', checkOk: '连接正常，模型 {m} 可用（耗时 {s} 秒）。',
     prompt: '补充提示词（可选）',
     promptPh: '例如：重点关注科技与财经动态，概括尽量精炼。留空则使用默认新闻编辑提示词。',

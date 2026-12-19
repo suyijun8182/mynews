@@ -1,7 +1,7 @@
 // 推送渠道文案（照搬 EasySub / ROS-DPI）
 export default {
   "title": "通知渠道",
-  "hint": "早报、晚报和立即推送都会发到所有已启用的渠道。渠道、字段与 EasySub 一致。",
+  "hint": "早报、午间报、晚报和立即推送都会发到所有已启用的渠道。渠道、字段与 EasySub 一致。",
   "save": "保存通知配置",
   "test": "测试通知",
   "testing": "发送中…",

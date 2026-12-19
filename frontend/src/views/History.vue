@@ -16,7 +16,7 @@
             <td class="r num">{{ r.total }}</td>
             <td>
               <span v-if="r.status === 'empty'" class="muted small">{{ t('history.empty') }}</span>
-              <span v-else-if="!r.deliveries.length" class="muted small">{{ t('history.noChannel') }}</span>
+              <span v-else-if="!r.deliveries.length" class="muted small">{{ t(r.status === 'pending' ? 'history.pending' : 'history.noChannel') }}</span>
               <span v-for="d in r.deliveries" :key="d.channel" class="tag" :class="d.ok ? 'ok' : 'bad'" :title="d.error || ''">
                 <Check v-if="d.ok" :size="14" aria-hidden="true" /><X v-else :size="14" aria-hidden="true" />{{ t('nc.types.' + d.channel) }}</span>
               <div v-for="d in r.deliveries.filter(x => !x.ok)" :key="'e' + d.channel" class="err small">{{ t('nc.types.' + d.channel) }}：{{ d.error }}</div>

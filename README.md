@@ -2,7 +2,7 @@
 
 # 我的新闻 MyNews
 
-**把 FreshRSS 里订阅的新闻，每天早晚各汇总一次，推送到 Telegram、企业微信、飞书、钉钉、邮件等 14 种渠道。**
+**把 FreshRSS 里订阅的新闻，每天早、中、晚各汇总一次，推送到 Telegram、企业微信、飞书、钉钉、邮件等 14 种渠道。**
 
 [![License](https://img.shields.io/github/license/suyijun8182/mynews?color=blue)](./LICENSE)
 [![Docker Pulls](https://img.shields.io/docker/pulls/suyijun8182/mynews?logo=docker)](https://hub.docker.com/r/suyijun8182/mynews)
@@ -22,7 +22,7 @@ curl -fsSL https://raw.githubusercontent.com/suyijun8182/mynews/main/install.sh 
 
 | | |
 |---|---|
-| **早报 / 晚报** | 默认 08:00 和 20:00 各推一期，时间可改、可单独关掉。早报覆盖前一天 20:00 到当天 08:00，晚报覆盖 08:00 到 20:00 |
+| **早报 / 午间报 / 晚报** | 默认 08:00、12:00 和 20:00 各推一期，时间可改、可单独关掉。每期覆盖上一期之后的新闻 |
 | **按分类汇总** | 按 FreshRSS 分类归并相似报道，每类最多精选 8 件事，仅发送代表标题和阅读链接；可以只选部分分类 |
 | **本地精选 + AI 总结** | 默认在本地按来源覆盖、信息量和时效性精选每类最多 8 件事；也支持接入任意 **OpenAI 兼容接口**（OpenAI、DeepSeek、通义千问、Kimi、Ollama 等），自动生成「今日要点」与各分类核心总结，失败自动回退本地精选 |
 | **14 种推送渠道** | Telegram、飞书、QQ、Bark、邮件、Pushplus、Server酱、企业微信（群机器人 / 自建应用）、钉钉、Discord、Slack、ntfy、Gotify、Webhook，和 [EasySub](https://github.com/suyijun8182/easysub) 完全一致 |
@@ -94,12 +94,13 @@ FLUSH PRIVILEGES;
 
 本项目**只读**：不会把文章标成已读，也不会改星标。已读、未读的文章都会汇总；推过的文章本地记下，不会重复推送。
 
-## 早报和晚报
+## 早报、午间报和晚报
 
 | | 默认时间 | 覆盖的文章（按进入 FreshRSS 的时间） |
 |---|---|---|
 | 早报 | 08:00 | 前一天 20:00 ～ 当天 08:00 |
-| 晚报 | 20:00 | 当天 08:00 ～ 20:00 |
+| 午间报 | 12:00 | 当天 08:00 ～ 12:00 |
+| 晚报 | 20:00 | 当天 12:00 ～ 20:00 |
 | 立即推送 | 点按钮时 | 上一期之后到现在（最多 24 小时） |
 
 - 只开一个时，它覆盖过去 24 小时。时区由 `TZ` 决定（默认 `Asia/Shanghai`）。
@@ -138,7 +139,7 @@ FLUSH PRIVILEGES;
 每类最多 8 件事，只发送清理后的代表标题与阅读链接。网页版上方展示同一份精选，下方保留全部报道及原有摘要。
 
 - **本地分类精选（默认）**：同链接、同标题或高度相似的标题归为同一事件；综合来源覆盖、标题信息量和时效性排序，降低广告和重复转载的优先级；网页保留所选分类窗口内全部报道。
-- **OpenAI 兼容 AI 总结（可选）**：在 **设置 → AI 总结** 开启并配置任意 OpenAI 兼容接口（OpenAI、DeepSeek、通义千问、Kimi、本地 Ollama 等）后，每期自动提炼 5～8 条「今日要点」（附原文链接）及各分类一句话总结，并支持自定义补充提示词和对历史期手动重新总结。调用失败时自动回退本地分类精选，不影响推送。
+- **OpenAI 兼容 AI 总结（可选）**：在 **设置 → AI 总结** 开启并配置任意 OpenAI 兼容接口（OpenAI、DeepSeek、通义千问、Kimi、本地 Ollama 等）后，模型先从去重后的清单里选出最重要的新闻，本服务再打开这些新闻的原网站读取正文，交给模型写出最多 8 条「今日要点」（附原文链接）及各分类一句话总结。要点里的数字会和依据核对，对不上就改用报道原标题；网站抓不到时使用订阅源自带的摘要。抓取原文可以关闭，并支持自定义补充提示词和对历史期手动重新总结。调用失败时自动回退本地分类精选，不影响推送。
 
 ## 「查看全部」链接
 
@@ -196,11 +197,11 @@ cd frontend && npm ci && npm run dev
 
 ## English
 
-**MyNews collects the articles from your FreshRSS subscriptions every morning and evening and pushes a digest to 14 channels: Telegram, WeCom, Feishu, DingTalk, email and more.**
+**MyNews collects the articles from your FreshRSS subscriptions every morning, noon and evening and pushes a digest to 14 channels: Telegram, WeCom, Feishu, DingTalk, email and more.**
 
 ### Features
 
-- **Morning and evening issues** at 08:00 and 20:00 by default (editable, each can be turned off). The morning issue covers 20:00 the day before to 08:00; the evening issue covers 08:00 to 20:00.
+- **Morning, midday and evening issues** at 08:00, 12:00 and 20:00 by default (editable, each can be turned off). Each issue covers everything since the previous one.
 - **Local category highlights**: similar reports are grouped into up to 8 events per category. Pushes contain representative headlines and links; all reports remain available on the web.
 - **Local highlights + optional AI summary**: events are ranked locally by publisher coverage, headline information and freshness; optionally connect any **OpenAI-compatible API** (OpenAI, DeepSeek, Qwen, Kimi, local Ollama, etc.) in **Settings → AI summary** to generate "Top stories" and per-category summaries, with automatic fallback to local highlights on error.
 - **14 channels**, the same as [EasySub](https://github.com/suyijun8182/easysub). Titles are clickable links on Telegram, DingTalk, Discord, Slack and WeCom markdown. Long digests are split automatically.

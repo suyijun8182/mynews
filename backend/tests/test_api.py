@@ -151,6 +151,7 @@ def test_ai_settings_test_and_issue_summarize(db, monkeypatch):
                 [{"text": "AI 要点", "refs": [1]}],
                 arts,
                 {"科技": "科技分类总结"},
+                {},
             ),
         )
         t = c.post("/api/settings/ai/test", headers=h, json=loc.json())

@@ -1,7 +1,7 @@
 # 我的新闻 MyNews
 
-把 FreshRSS 里订阅的新闻，每天早晚各汇总一次，推送到 Telegram、企业微信、飞书、钉钉、邮件等 14 种渠道。
-Morning and evening digests of your FreshRSS subscriptions, pushed to 14 channels.
+把 FreshRSS 里订阅的新闻，每天早、中、晚各汇总一次，推送到 Telegram、企业微信、飞书、钉钉、邮件等 14 种渠道。
+Morning, midday and evening digests of your FreshRSS subscriptions, pushed to 14 channels.
 
 源码与完整文档 / Source & docs：<https://github.com/suyijun8182/mynews>
 
@@ -35,7 +35,7 @@ curl -fsSL https://raw.githubusercontent.com/suyijun8182/mynews/main/install.sh 
 
 ## 功能
 
-- 早报 08:00 / 晚报 20:00（可改、可关），按「进入 FreshRSS 的时间」划窗口，每篇只推一次
+- 早报 08:00 / 午间报 12:00 / 晚报 20:00（可改、可关），按「进入 FreshRSS 的时间」划窗口，每篇只推一次
 - 按 FreshRSS 分类归并相似报道，每类最多 8 件事，只发送代表标题与链接，网页保留全部新闻
 - 本地精选：综合来源覆盖、信息量和时效性排序，不调用 AI
 - 14 种渠道，和 EasySub 一致；超长自动拆分，失败重试 3 次，网页上可重推

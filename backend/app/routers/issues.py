@@ -62,7 +62,7 @@ def get_issue(issue_id: int, db: Session = Depends(get_db)):
 
 
 class KindIn(BaseModel):
-    kind: str = Field("manual", pattern="^(morning|evening|manual)$")
+    kind: str = Field("manual", pattern="^(morning|noon|evening|manual)$")
 
 
 def _need_freshrss():
@@ -107,18 +107,24 @@ def repush(issue_id: int, req: RepushIn, db: Session = Depends(get_db)):
         raise HTTPException(404, "这一期不存在")
     if not it.total:
         raise HTTPException(400, "这一期没有文章，不需要推送")
-    types = req.channels
-    if types is None:
+    if it.status == "pending" and scheduler.is_running_issue():
+        raise HTTPException(409, "这一期正在推送，请稍候")
+    enabled = notify.enabled_types()
+    want, resume = req.channels, False
+    if want is None:
         latest = {d["channel"]: d["ok"] for d in _deliveries(db, it.id)}
-        failed = [t for t, ok in latest.items() if not ok and t in notify.enabled_types()]
-        types = failed or None
-    bad = [t for t in types or [] if t not in notify.CHANNEL_TYPES]
+        failed = [t for t, ok in latest.items() if not ok]
+        want, resume = failed or enabled, bool(failed)
+    bad = [t for t in want if t not in notify.CHANNEL_TYPES]
     if bad:
         raise HTTPException(400, f"未知的渠道：{', '.join(bad)}")
-    res = digest.push(db, it, types)
-    db.commit()
-    if not res:
+    types = [t for t in want if t in enabled]   # 已停用的渠道不推
+    if want and not types:
+        raise HTTPException(400, f"要重推的渠道已停用或没配置完整：{', '.join(want)}。请先到 设置 → 推送渠道 启用")
+    if not types:   # 不能把空列表交给 push：那表示推全部渠道
         raise HTTPException(400, "没有可推送的渠道：请先到 设置 → 推送渠道 启用")
+    res = digest.push(db, it, types, resume=resume)
+    db.commit()
     return {"status": it.status, "results": res}
 
 
@@ -137,6 +143,16 @@ def summarize(issue_id: int, db: Session = Depends(get_db)):
     return {**d, "deliveries": _deliveries(db, it.id), "link": digest.public_link(d, it.token)}
 
 
+@router.post("/issues/{issue_id}/summary/restore", dependencies=auth)
+def restore_summary(issue_id: int, db: Session = Depends(get_db)):
+    """换回重新生成之前的 AI 总结"""
+    it = db.get(Issue, issue_id)
+    if it is None:
+        raise HTTPException(404, "这一期不存在")
+    d = digest.restore_summary(db, it)
+    return {**d, "deliveries": _deliveries(db, it.id), "link": digest.public_link(d, it.token)}
+
+
 @router.get("/public/issues/{issue_id}")
 def public_issue(issue_id: int, t: str = Query(..., min_length=8, max_length=64), db: Session = Depends(get_db)):
     """推送消息里「查看全部」链接打开的只读页：凭令牌访问，不用登录"""
@@ -144,6 +160,8 @@ def public_issue(issue_id: int, t: str = Query(..., min_length=8, max_length=64)
     if it is None or not it.token or not hmac.compare_digest(it.token, t):
         raise HTTPException(404, "链接无效或这一期已过期")
     d = digest.issue_dict(it)
+    if d["ai_error"]:   # 详情可能带供应商的原始报错，只给登录的管理员看
+        d["ai_error"] = "AI 服务暂时不可用"
     return {k: d[k] for k in ("id", "kind", "window_start", "window_end", "created", "total", "sections",
                               "highlights", "ai_points", "ai_categories", "ai_error")}
 

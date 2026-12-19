@@ -26,6 +26,8 @@
           <button v-if="previewing" class="btn sm" @click="exitPreview">{{ t('home.exitPreview') }}</button>
           <button v-if="!previewing && cur.total && ov && ov.ai" class="btn sm" :disabled="!!busy" @click="summarize">
             <Bot :size="16" aria-hidden="true" />{{ busy === 'ai' ? t('home.summarizing') : t('home.summarize') }}</button>
+          <button v-if="!previewing && cur.has_previous" class="btn sm" :disabled="!!busy" @click="restore">
+            <Undo2 :size="16" aria-hidden="true" />{{ t('home.restore') }}</button>
           <button class="btn sm" :disabled="!!busy" @click="preview"><Eye :size="16" aria-hidden="true" />{{ busy === 'preview' ? t('common.loading') : t('home.preview') }}</button>
           <button class="btn sm primary" :disabled="!!busy || !ov || !ov.channels.length" @click="push">
             <Send :size="16" aria-hidden="true" />{{ busy === 'push' ? t('home.pushing') : t('home.push') }}</button>
@@ -53,7 +55,7 @@
 </template>
 
 <script setup>
-import { Bot, Check, ChevronLeft, ChevronRight, Eye, Info, Send, X } from '@lucide/vue'
+import { Bot, Check, ChevronLeft, ChevronRight, Eye, Info, Send, Undo2, X } from '@lucide/vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
@@ -102,7 +104,7 @@ async function preview() {
   msg.value = ''
   try {
     if (!previewing.value) saved.value = cur.value
-    cur.value = await http.post('/issues/preview', { kind: 'manual' }, { timeout: 630000 })
+    cur.value = await http.post('/issues/preview', { kind: 'manual' }, { timeout: 1260000 })
     previewing.value = true
   } catch (e) { flash(false, e.message) } finally { busy.value = '' }
 }
@@ -113,8 +115,17 @@ async function summarize() {
   busy.value = 'ai'
   msg.value = ''
   try {
-    cur.value = await http.post(`/issues/${cur.value.id}/summarize`, null, { timeout: 630000 })
+    cur.value = await http.post(`/issues/${cur.value.id}/summarize`, null, { timeout: 1260000 })
     flash(true, t('home.summarized'))
+  } catch (e) { flash(false, e.message) } finally { busy.value = '' }
+}
+
+async function restore() {
+  busy.value = 'restore'
+  msg.value = ''
+  try {
+    cur.value = await http.post(`/issues/${cur.value.id}/summary/restore`)
+    flash(true, t('home.restored'))
   } catch (e) { flash(false, e.message) } finally { busy.value = '' }
 }
 
@@ -122,7 +133,7 @@ async function push() {
   busy.value = 'push'
   msg.value = ''
   try {
-    const r = await http.post('/issues/push', { kind: 'manual' }, { timeout: 630000 })
+    const r = await http.post('/issues/push', { kind: 'manual' }, { timeout: 1260000 })
     previewing.value = false
     flash(r.status !== 'failed', r.total ? t('home.pushed.' + r.status, { n: r.total }) : t('home.pushedEmpty'))
     ;[list.value, ov.value] = await Promise.all([http.get('/issues', { params: { limit: 60 } }), http.get('/overview')])

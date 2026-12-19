@@ -72,6 +72,8 @@ def put_fresh(req: FreshIn, db: Session = Depends(get_db)):
 class ScheduleIn(BaseModel):
     morning_on: bool = True
     morning: str = Field("08:00", pattern=HM)
+    noon_on: bool = True
+    noon: str = Field("12:00", pattern=HM)
     evening_on: bool = True
     evening: str = Field("20:00", pattern=HM)
     per_category: int = Field(8, ge=1, le=50)  # 兼容旧客户端传参，实际固定为 8 件事
@@ -84,8 +86,9 @@ def get_schedule():
 
 @router.put("/settings/schedule")
 def put_schedule(req: ScheduleIn, db: Session = Depends(get_db)):
-    if req.morning_on and req.evening_on and req.morning == req.evening:
-        raise HTTPException(400, "早报和晚报的时间不能相同")
+    times = [getattr(req, k) for k in prefs.EDITIONS if getattr(req, k + "_on")]
+    if len(set(times)) < len(times):
+        raise HTTPException(400, "早报、午间报和晚报的时间不能相同")
     prefs.put(db, "schedule", {**req.model_dump(), "per_category": 8})
     db.commit()
     scheduler.reschedule()
@@ -100,8 +103,9 @@ class AIIn(BaseModel):
     model: str = Field("", max_length=128)
     prompt: str = Field("", max_length=1000)
     timeout: int = Field(180, ge=15, le=600)
-    max_articles: int = Field(80, ge=10, le=200)
+    max_articles: int = Field(150, ge=10, le=200)
     disable_thinking: bool = True
+    fulltext: bool = True
 
 
 def _ai_cfg(req: AIIn) -> dict:
@@ -162,7 +166,7 @@ def test_ai(req: AIIn):
         {"title": "示例：新一代开源大模型发布，推理速度提升两倍", "summary": "支持更长上下文并在消费级显卡上可本地运行。", "category": "科技", "url": ""},
     ]
     try:
-        points, _, categories = ai.summarize(_ai_cfg(req), sample)
+        points, _, categories, _ = ai.summarize(_ai_cfg(req), sample)
     except ai.AIError as e:
         raise HTTPException(400, str(e))
     return {"ok": True, "points": points, "categories": categories}

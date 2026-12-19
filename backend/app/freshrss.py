@@ -8,6 +8,7 @@
   ot 是“比这个时间新”，FreshRSS 按条目 ID（即入库时间，微秒）比较；条目里的 crawlTimeMsec 也是入库时间
 """
 import html
+import json
 import re
 import time
 
@@ -15,7 +16,7 @@ import httpx
 
 LABEL = "user/-/label/"
 PAGE = 500           # 每页条数
-MAX_PAGES = 20       # 一次最多拉 1 万条，防止异常数据把内存撑爆
+MAX_PAGES = 100      # 一次最多拉 5 万条，防止异常数据把内存撑爆
 SUMMARY_CHARS = 120
 
 
@@ -103,9 +104,11 @@ class Client:
                 params["c"] = cont
             data = self._get("stream/contents/reading-list", params)
             out += [parse_item(x) for x in data.get("items") or []]
-            cont = data.get("continuation")
-            if not cont:
+            last, cont = cont, data.get("continuation")
+            if not cont or cont == last:
                 break
+        else:
+            print(f"[freshrss] 文章超过 {MAX_PAGES * PAGE} 篇，只读取了最新的这些，更早的没有收录", flush=True)
         return [x for x in out if x and x["crawled"] > since]
 
 
@@ -115,11 +118,11 @@ def _short_id(long_id: str) -> str:
 
 
 def clean_text(s: str, limit: int = SUMMARY_CHARS) -> str:
-    """HTML 正文 → 一段纯文本摘要"""
+    """HTML 正文 → 一段纯文本，连同末尾的“…”不超过 limit 字（标题要放得进 VARCHAR(500)）"""
     s = re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", " ", s or "")
     s = re.sub(r"<[^>]+>", " ", s)
     s = re.sub(r"\s+", " ", html.unescape(s)).strip()
-    return s if len(s) <= limit else s[:limit].rstrip() + "…"
+    return s if len(s) <= limit else s[:limit - 1].rstrip() + "…"
 
 
 def safe_url(url: str) -> str:
@@ -144,7 +147,7 @@ def parse_item(x: dict) -> dict | None:
     cats = [c[len(LABEL):] for c in x.get("categories") or [] if str(c).startswith(LABEL)]
     crawled = int(x.get("crawlTimeMsec") or 0) // 1000 or int(x.get("timestampUsec") or 0) // 1_000_000 \
         or int(x.get("published") or 0) or int(time.time())
-    content = (x.get("summary") or x.get("content") or {}).get("content") or ""
+    content = next((v["content"] for v in (x.get("summary"), x.get("content")) if isinstance(v, dict) and v.get("content")), "")
     title = clean_text(x.get("title") or "", 500) or "（无标题）"
     body = clean_text(content, 2000)
     if body.startswith(title):   # 很多源的正文开头就是标题，摘要里不再重复
@@ -155,6 +158,7 @@ def parse_item(x: dict) -> dict | None:
         "url": link[:1000],
         "source": ((x.get("origin") or {}).get("title") or "")[:255],
         "category": (cats[0] if cats else "")[:255],
+        "categories": json.dumps(cats, ensure_ascii=False) if len(cats) > 1 else None,
         "summary": body if len(body) <= SUMMARY_CHARS else body[:SUMMARY_CHARS].rstrip() + "…",
         "crawled": crawled,
         "published": int(x.get("published") or 0) or None,

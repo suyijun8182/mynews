@@ -309,7 +309,7 @@ def test_ai_local_qwen_limits_reasoning_truncation_and_timeout(monkeypatch):
     # 1. max_articles 生效（限制送入文章条数）
     tr = ai_transport()
     arts = [{"title": f"新闻{i}", "category": "科技", "url": ""} for i in range(30)]
-    _, picked, _ = ai.summarize({"base_url": "http://127.0.0.1:8080/v1", "api_key": "",
+    _, picked, _, _ = ai.summarize({"base_url": "http://127.0.0.1:8080/v1", "api_key": "",
                                  "model": "qwen4-35b-a3b-unbound", "max_articles": 12, "timeout": 240}, arts, transport=tr)
     assert len(picked) == 12
     # 2. reasoning_content 占满输出导致 content 为空：给出明确诊断提示
@@ -376,7 +376,7 @@ def test_ai_reasoning_temp_retry_and_models(monkeypatch):
     models = ai.list_models({"base_url": "https://api.openai.com/v1/chat/completions", "api_key": "sk-1"}, transport=tr)
     assert models == ["gpt-4o-mini", "o3-mini"]
     # 2. 不支持 temperature 的自定义模型会自动去掉 temperature 重试一次
-    pts, _, _ = ai.summarize({"base_url": "https://api.openai.com/v1", "api_key": "sk-1", "model": "custom"},
+    pts, _, _, _ = ai.summarize({"base_url": "https://api.openai.com/v1", "api_key": "sk-1", "model": "custom"},
                              [{"title": "A", "category": "科技", "url": ""}], transport=tr)
     assert pts == [{"text": "ok", "refs": [1]}] and "temperature" in calls[0] and "temperature" not in calls[1]
     # 3. 已知推理模型默认不传 temperature
@@ -387,20 +387,20 @@ def test_ai_reasoning_temp_retry_and_models(monkeypatch):
     # 4. 503 瞬态错误自动重试
     calls.clear()
     calls.append({"dummy": True})   # 让下次请求是 len(calls)==2 触发一次 503，第三次成功
-    pts, _, _ = ai.summarize({"base_url": "https://api.openai.com/v1", "api_key": "sk-1", "model": "flaky"},
+    pts, _, _, _ = ai.summarize({"base_url": "https://api.openai.com/v1", "api_key": "sk-1", "model": "flaky"},
                              [{"title": "A", "category": "科技", "url": ""}], transport=tr)
     assert pts == [{"text": "ok", "refs": [1]}]
 
 
-def test_ai_prioritizes_deduplicated_highlights():
+def test_ai_articles_are_deduplicated():
     sections = [{"category": "科技", "items": [
-        {"id": "1", "title": "重复新闻", "summary": "s1"},
-        {"id": "2", "title": "重复新闻", "summary": "s2"},
-        {"id": "3", "title": "另一条重要新闻", "summary": "s3"},
+        {"id": "1", "title": "重复新闻", "summary": "s1", "crawled": 100},
+        {"id": "2", "title": "重复新闻", "summary": "s2", "crawled": 100},
+        {"id": "3", "title": "另一条重要新闻", "summary": "s3", "crawled": 100},
     ]}]
-    high = [{"category": "科技", "items": [{"id": "3"}, {"id": "1"}]}]
-    ordered = digest._ai_articles(sections, high)
-    assert [x["id"] for x in ordered] == ["3", "1", "2"] and ordered[0]["summary"] == "s3"
+    rows = digest._ai_articles(sections, 200)
+    assert len(rows) == 2 and {x["title"] for x in rows} == {"重复新闻", "另一条重要新闻"}
+    assert all(x["category"] == "科技" and x["summary"] for x in rows)
 
 
 # ---------------- 清理 ----------------

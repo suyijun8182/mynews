@@ -1,12 +1,17 @@
-"""定时任务：早报 / 晚报按网页上设的时间推送，每天清理过期数据，数据库断开时自动重连。"""
+"""定时任务：早报 / 午间报 / 晚报按网页上设的时间推送，每天清理过期数据，数据库断开时自动重连。"""
 import threading
-from datetime import datetime
+import time
+from datetime import datetime, timedelta
 
 from apscheduler.schedulers.background import BackgroundScheduler
+from sqlalchemy import select
 
 from app import database, digest, prefs
 from app.config import get_settings
+from app.models import Issue
 
+CATCH_UP = 3600   # 服务在推送时间停着：这么多秒内起来还会补发
+RETRY_AFTER = 300   # 生成失败（如 FreshRSS 还没启动好）：隔几秒再试，直到超过 CATCH_UP
 _sched: BackgroundScheduler | None = None
 _run_lock = threading.Lock()   # 早晚报、立即推送不同时跑：都要改 first_issue，同时跑会把同一篇推两次
 
@@ -37,11 +42,60 @@ def run_issue(kind: str, wait: bool = True):
         _run_lock.release()
 
 
+def is_running_issue() -> bool:
+    """是否正在生成或推送一期"""
+    return _run_lock.locked()
+
+
+def _run_or_retry(kind: str):
+    try:
+        run_issue(kind)
+    except Exception:
+        _retry_later()
+        raise
+
+
 def _job(kind: str):
     def run():
         if database.is_configured() and prefs.get("freshrss").get("url"):
-            run_issue(kind)
+            _run_or_retry(kind)
     return run
+
+
+def missed(now: float | None = None) -> list[str]:
+    """最近 1 小时内到了时间、却没有生成的期别，按时间先后"""
+    now = now or time.time()
+    if not database.is_configured() or not prefs.get("freshrss").get("url"):
+        return []
+    s = prefs.get("schedule")
+    due = []
+    for kind in prefs.EDITIONS:
+        if s.get(kind + "_on") and s.get(kind):
+            end = digest.window(kind, now, s)[1]
+            if 0 <= now - end <= CATCH_UP:
+                due.append((end, kind))
+    with database.session() as db:
+        return [kind for end, kind in sorted(due)
+                if db.scalar(select(Issue.id).where(Issue.kind == kind, Issue.window_end == end).limit(1)) is None]
+
+
+def _catch_up():
+    for kind in missed():
+        print(f"[digest] 补发错过的{digest.KIND_NAME[kind]}", flush=True)
+        _safe(lambda k=kind: _run_or_retry(k), f"补发{digest.KIND_NAME[kind]}")()
+
+
+def _retry_later():
+    if _sched is not None and _sched.running:
+        _sched.add_job(_safe(_catch_up, "catch-up"), "date", run_date=datetime.now(_sched.timezone) + timedelta(seconds=RETRY_AFTER),
+                       id="catch-up-retry", replace_existing=True, misfire_grace_time=None)
+
+
+def catch_up_soon():
+    """在后台检查并补发（数据库就绪后调用）。排程只在内存里，重启后 APScheduler 不知道错过了什么，要自己查库。
+    生成一期可能要几分钟，不能占着数据库连接流程；重复调用没关系，已生成的期不会再生成"""
+    if _sched is not None:
+        _sched.add_job(_safe(_catch_up, "catch-up"), id="catch-up", replace_existing=True, misfire_grace_time=None)
 
 
 def _cleanup():
@@ -66,14 +120,14 @@ def reschedule():
     except Exception:  # noqa: BLE001
         # 启动时数据库在后台连接：引擎已建好、表还没建完就会查失败。先按默认时间排，连好后 _on_db_ready 会再排一次
         s = prefs.DEFAULTS["schedule"]
-    for kind in ("morning", "evening"):
+    for kind in prefs.EDITIONS:
         if _sched.get_job(kind):
             _sched.remove_job(kind)
         if s.get(kind + "_on") and s.get(kind):
             h, m = (int(x) for x in s[kind].split(":"))
-            # 服务在推送时间前后停了一会儿：1 小时内起来还会补发
+            # 进程还在、只是没能准点执行（如系统休眠）：由这里补跑；进程重启过的由 catch_up_soon 补
             _sched.add_job(_safe(_job(kind), kind), "cron", id=kind, hour=h, minute=m,
-                           misfire_grace_time=3600, coalesce=True, max_instances=1)
+                           misfire_grace_time=CATCH_UP, coalesce=True, max_instances=1)
 
 
 def next_runs() -> dict:
@@ -81,7 +135,7 @@ def next_runs() -> dict:
         return {}
     out = {}
     now = datetime.now(_sched.timezone)
-    for kind in ("morning", "evening"):
+    for kind in prefs.EDITIONS:
         j = _sched.get_job(kind)
         # 调度器没启动时（测试）任务还没有 next_run_time，直接问触发器
         nxt = j.trigger.get_next_fire_time(None, now) if j else None
@@ -95,6 +149,8 @@ def start(run_jobs: bool = True):
     _sched.add_job(_safe(_cleanup, "cleanup"), "cron", hour=3, minute=30, max_instances=1, coalesce=True)
     _sched.add_job(_safe(_reconnect, "db-reconnect"), "interval", seconds=30, max_instances=1, coalesce=True)
     reschedule()
+    if database.is_configured():   # 数据库可能比调度器先就绪，那次 ready hook 里还没有调度器
+        catch_up_soon()
     if run_jobs:
         _sched.start()
 

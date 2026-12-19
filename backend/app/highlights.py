@@ -7,6 +7,7 @@ from difflib import SequenceMatcher
 from urllib.parse import urlsplit
 
 PER_CATEGORY = 8
+PER_SOURCE = 4       # 每类精选里同一家媒体最多几条（别家不够时才放宽）
 _PROMO = re.compile(r"广告|推广|赞助|优惠券|限时优惠|买一送一|领福利|点击领取|点击查看|好物推荐|限时抢购")
 _EMPTY = re.compile(r"^(今日资讯|每日新闻|新闻汇总|点击查看|阅读全文|精彩内容|早报|晚报)[！!。\s]*$")
 _ACTIONS = (r"增长|上涨|上升", r"下降|下跌|减少", r"发布|宣布|推出|上线", r"召回|撤回", r"取消|终止", r"批准|通过", r"拒绝|否认")
@@ -23,7 +24,10 @@ def clean_title(title: str, source: str = "") -> str:
 
 
 def _norm(title):
-    value = re.sub(r"[^\w.%]+|_", "", unicodedata.normalize("NFKC", title).casefold())
+    value = unicodedata.normalize("NFKC", title).casefold()
+    # 数字前的正负号是事实：+5% 和 -5% 不能当成同一条（3-5、2026-12 这种连接号不算）
+    value = re.sub(r"(?<![0-9a-z.%])[-−](?=\d)", "负", value)
+    value = re.sub(r"[^\w.%]+|_", "", value)
     return re.sub(r"(?<!\d)\.|\.(?!\d)", "", value)
 
 
@@ -36,7 +40,7 @@ def _same(a, b):
         return True
     if min(len(a), len(b)) < 10:
         return False
-    if re.findall(r"\d+(?:\.\d+)?", a) != re.findall(r"\d+(?:\.\d+)?", b):
+    if re.findall(r"负?\d+(?:\.\d+)?", a) != re.findall(r"负?\d+(?:\.\d+)?", b):
         return False
     if {i for i, p in enumerate(_ACTIONS) if re.search(p, a)} != {i for i, p in enumerate(_ACTIONS) if re.search(p, b)}:
         return False
@@ -78,8 +82,20 @@ def _stamp(item, end):
     return min(int(item.get("published") or item.get("crawled") or 0), end)
 
 
-def select(sections: list[dict], end: int) -> list[dict]:
-    """每类最多 8 个事件；输入及全部文章不变，输出只包含代表标题、链接与统计。"""
+def _spread(ranked: list, limit: int | None) -> list:
+    """取前 limit 条，同一家媒体不超过 PER_SOURCE 条；其它媒体凑不满时再用它补齐。顺序不变"""
+    if limit is None or len(ranked) <= limit:
+        return ranked
+    count, keep, rest = Counter(), [], []
+    for i, x in enumerate(ranked):
+        full = count[x[3]] >= PER_SOURCE
+        count[x[3]] += not full
+        (rest if full else keep).append(i)
+    return [ranked[i] for i in sorted((keep + rest)[:limit])]
+
+
+def select(sections: list[dict], end: int, limit: int | None = PER_CATEGORY) -> list[dict]:
+    """每类最多 limit 个事件（None = 全部）；输入及全部文章不变，输出只包含代表标题、链接与统计。"""
     result = []
     for section in sections:
         groups, anchors, by_url, by_title = [], [], {}, {}
@@ -121,7 +137,7 @@ def select(sections: list[dict], end: int) -> list[dict]:
             score = _quality(representative) + 2 * min(max(len(sources) - 1, 0), 3) + freshness
             point = {"id": raw.get("id"), "title": representative["clean"], "url": raw.get("url") or "",
                      "reports": len(group), "sources": len(sources)}
-            ranked.append((score, _stamp(raw, end), point))
+            ranked.append((score, _stamp(raw, end), point, _publisher(raw)))
         ranked.sort(key=lambda x: (-x[0], -x[1], str(x[2]["id"])))
-        result.append({"category": section["category"], "items": [x[2] for x in ranked[:PER_CATEGORY]]})
+        result.append({"category": section["category"], "items": [x[2] for x in _spread(ranked, limit)]})
     return result

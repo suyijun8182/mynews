@@ -30,15 +30,15 @@
           <p v-if="okMsg" class="okc small" role="status">{{ okMsg }}</p>
         </template>
 
-        <!-- 早晚报 -->
+        <!-- 早报 / 午间报 / 晚报 -->
         <template v-else-if="tab === 'schedule'">
           <h2>{{ t('set.tab.schedule') }}</h2>
           <p class="muted lead">{{ t('sched.lead') }}</p>
           <form v-if="sched" class="form" @submit.prevent="saveSched">
-            <div v-for="k in ['morning', 'evening']" :key="k" class="slot">
+            <div v-for="k in EDITIONS" :key="k" class="slot">
               <label class="sw-row"><input type="checkbox" v-model="sched[k + '_on']" />{{ t('kind.' + k) }}</label>
               <input class="input time" type="time" v-model="sched[k]" :disabled="!sched[k + '_on']" :aria-label="t('kind.' + k)" required />
-              <span class="muted small">{{ t('sched.cover.' + k + (sched.morning_on && sched.evening_on ? '' : '1')) }}</span>
+              <span class="muted small">{{ t(EDITIONS.filter(x => sched[x + '_on']).length > 1 ? 'sched.cover' : 'sched.cover1') }}</span>
               <span v-if="sched.next && sched.next[k]" class="muted small num">{{ t('sched.next', { t: datetime(sched.next[k]) }) }}</span>
             </div>
             <p class="muted small">{{ t('sched.perHint') }}</p>
@@ -98,6 +98,10 @@
             <div class="field">
               <label class="sw-row"><input type="checkbox" v-model="aiCfg.disable_thinking" />{{ t('ai.disableThinking') }}</label>
               <small>{{ t('ai.disableThinkingHint') }}</small>
+            </div>
+            <div class="field">
+              <label class="sw-row"><input type="checkbox" v-model="aiCfg.fulltext" />{{ t('ai.fulltext') }}</label>
+              <small>{{ t('ai.fulltextHint') }}</small>
             </div>
             <div class="field">
               <label for="ai-prompt">{{ t('ai.prompt') }}</label>
@@ -214,7 +218,8 @@ async function saveCats() {
   })
 }
 
-// 早晚报
+// 早报 / 午间报 / 晚报
+const EDITIONS = ['morning', 'noon', 'evening']
 const sched = ref(null)
 async function saveSched() { await run(async () => { sched.value = await http.put('/settings/schedule', sched.value) }) }
 
@@ -248,7 +253,7 @@ async function checkAI() {
 async function testAI() {
   aiPoints.value = []
   aiCats.value = {}
-  const ms = Math.max(((Number(aiCfg.value.timeout) || 180) + 30) * 1000, 180000)
+  const ms = Math.max(((Number(aiCfg.value.timeout) || 180) + 30) * 2000, 180000)
   await run(async () => {
     const r = await http.post('/settings/ai/test', aiCfg.value, { timeout: ms })
     aiPoints.value = r.points || []

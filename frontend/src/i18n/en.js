@@ -3,7 +3,7 @@ import nc from './nc.en.js'
 export default {
   app: { name: 'MyNews', by: 'Maintained by suyijun8182 and Claude Code' },
   nav: { label: 'Main', home: 'Today', history: 'History', settings: 'Settings', lang: '中文', theme: 'Toggle theme', logout: 'Sign out' },
-  kind: { morning: 'Morning', evening: 'Evening', manual: 'On demand' },
+  kind: { morning: 'Morning', noon: 'Midday', evening: 'Evening', manual: 'On demand' },
   issue: {
     count: '{n} stories · {c} categories', none: 'No new articles in this issue.', points: 'Top stories', source: 'Source',
     aiFailed: 'AI summary failed: {e}. Showing local highlights.',
@@ -13,20 +13,20 @@ export default {
   time: { now: 'just now', min: '{n} min ago', hour: '{n} h ago', day: '{n} d ago' },
   common: { loading: 'Loading…', save: 'Save', saved: 'Saved', saving: 'Saving…', testing: 'Testing…', cancel: 'Cancel', delete: 'Delete' },
   home: {
-    welcome: 'Welcome to MyNews', needFresh: 'Connect your FreshRSS first. Every morning and evening the new articles from your feeds are collected and pushed to you.',
+    welcome: 'Welcome to MyNews', needFresh: 'Connect your FreshRSS first. Every morning, noon and evening the new articles from your feeds are collected and pushed to you.',
     goFresh: 'Connect FreshRSS',
     noChannel: 'No push channel is enabled yet, so issues are generated but not sent.', goChannels: 'Set up push channels',
     older: 'Previous issue', newer: 'Next issue', pick: 'Choose an issue', exitPreview: 'Exit preview', preview: 'Preview', push: 'Push now', pushing: 'Pushing…',
-    previewTag: 'Preview, not sent', summarize: 'AI summarize', summarizing: 'Summarizing…', summarized: 'AI summary updated for this issue.',
+    previewTag: 'Preview, not sent', summarize: 'AI summarize', summarizing: 'Summarizing…', summarized: 'AI summary updated for this issue.', restore: 'Previous summary', restored: 'Switched to the other summary. Click again to switch back.',
     noIssue: 'No issue yet', noIssueHint: 'Next scheduled push: {m}. You can also preview or push one now.',
-    noSchedule: 'morning and evening issues are off',
+    noSchedule: 'scheduled issues are off',
     pushed: { sent: 'Pushed {n} stories.', partial: 'Pushed {n} stories; some channels failed, see History.', failed: 'Push failed, see History.',
       nochannel: 'Generated {n} stories, but no channel is available.', empty: 'No new articles.' },
     pushedEmpty: 'No new articles since the last issue, nothing was sent.',
   },
   history: {
     title: 'Push history', hint: 'Last {n} days are kept', issue: 'Issue', window: 'Time range', count: 'Stories', channels: 'Delivery',
-    empty: 'No new articles, not sent', noChannel: 'No channel', again: 'Send again', retry: 'Retry failed channels', none: 'No issues yet.', aiTag: 'AI summary',
+    empty: 'No new articles, not sent', noChannel: 'No channel', pending: 'Sending, or interrupted', again: 'Send again', retry: 'Retry failed channels', none: 'No issues yet.', aiTag: 'AI summary',
   },
   public: { note: 'read-only link from a push message', gone: 'This link is invalid, or the issue has expired.' },
   fresh: {
@@ -44,7 +44,7 @@ export default {
   },
   sched: {
     lead: 'Issues are collected and pushed automatically. Each article is sent once; if the service was down at push time it catches up within an hour.',
-    cover: { morning: 'Covers from the evening issue until now', evening: 'Covers from the morning issue until now', morning1: 'Covers the past 24 hours', evening1: 'Covers the past 24 hours' },
+    cover: 'Covers everything since the previous scheduled issue', cover1: 'Covers the past 24 hours',
     next: 'Next {t}', per: 'Stories per category', perHint: 'Up to 8 events per category, with headlines and links only. All articles remain on the web.',
   },
   ai: {
@@ -55,9 +55,11 @@ export default {
     model: 'Model', fetchModels: 'Fetch models', fetchingModels: 'Fetching…',
     modelsOk: 'Loaded {n} available models. Pick one in the model input.', modelsPicked: 'Loaded and selected model: {m}.',
     timeout: 'Timeout (seconds)', timeoutHint: '180–300 s is recommended for local 35B or reasoning models.',
-    maxArticles: 'Max articles sent to AI', maxArticlesHint: 'Deduplicated highlights are sent first; 60–80 works best for local models.',
+    maxArticles: 'Max articles sent to AI', maxArticlesHint: 'Deduplicated highlights are sent first; lower this if your model has a short context.',
     disableThinking: 'Disable reasoning thinking (faster summaries, recommended)',
     disableThinkingHint: 'Sends reasoning_effort="none" to skip long chain-of-thought on reasoning models (e.g. Qwen); unsupported servers fall back automatically.',
+    fulltext: 'Read the original articles before summarizing (recommended)',
+    fulltextHint: 'The model first picks the important stories from the headlines. MyNews then opens those pages and passes the article text to the model. Sites that cannot be read fall back to the feed excerpt.',
     check: 'Test connection', checking: 'Checking…', checkOk: 'Connected. Model {m} responded in {s} s.',
     prompt: 'Extra prompt instructions (optional)',
     promptPh: 'e.g. Focus on tech and macro news; keep summaries extra concise. Leave blank for the default prompt.',

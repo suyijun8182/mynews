@@ -39,6 +39,7 @@ def test_merge_event_and_choose_informative_headline():
     ("新闻标题 1", "新闻标题 2"),
     ("甲公司发布第三季度财务报告", "乙公司发布第三季度财务报告"),
     ("甲公司宣布收购乙公司全部股权", "甲公司未宣布收购乙公司全部股权"),
+    ("甲公司第三季度净利率 +5%", "甲公司第三季度净利率 -5%"),
     ("甲公司净利润增长1.2亿元", "甲公司净利润增长12亿元"),
 ])
 def test_related_but_different_events_stay_separate(titles):

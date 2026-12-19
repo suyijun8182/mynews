@@ -29,7 +29,8 @@ class Article(Base):
     title = Column(String(500), nullable=False)
     url = Column(String(1000))
     source = Column(String(255))                         # 订阅源名称
-    category = Column(String(255))                       # FreshRSS 分类（label）
+    category = Column(String(255))                       # FreshRSS 分类（label），有多个时是第一个
+    categories = Column(Text)                            # 全部分类（JSON 数组）；旧数据为空
     summary = Column(String(500))                        # 正文去掉 HTML 后的开头一段
     crawled = Column(BigInteger, nullable=False)         # 进入 FreshRSS 的时间（秒）：早晚报按它划时间窗口
     published = Column(BigInteger)
@@ -41,7 +42,7 @@ class Issue(Base):
     """一期早报 / 晚报 / 手动推送"""
     __tablename__ = "issues"
     id = Column(Integer, primary_key=True, autoincrement=True)
-    kind = Column(String(16), nullable=False)            # morning | evening | manual
+    kind = Column(String(16), nullable=False)            # morning | noon | evening | manual
     window_start = Column(BigInteger, nullable=False)
     window_end = Column(BigInteger, nullable=False)
     created = Column(BigInteger, nullable=False)
@@ -64,5 +65,6 @@ class Delivery(Base):
     error = Column(String(500))
     attempts = Column(Integer, default=0)
     parts = Column(Integer, default=0)                   # 消息拆成了几条
+    done = Column(Text)                                  # 已完整收到的目标编号（JSON 数组），重推失败渠道时跳过
     ts = Column(BigInteger)
     __table_args__ = (Index("ix_deliveries_issue", "issue_id"),)

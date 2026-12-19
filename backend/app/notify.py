@@ -107,43 +107,103 @@ def missing(t: str, c: dict) -> list[str]:
 
 def mask(cfg: dict[str, dict]) -> dict[str, dict]:
     def m(v):
+        """12 字以内全遮；更长的最多露三分之一、不超过 12 字"""
         if isinstance(v, list):
-            return [m(x) for x in v]
-        if isinstance(v, str) and len(v) > 12:
-            return v[:12] + "…"
+            return number([m(x) for x in v])
+        if isinstance(v, str) and v:
+            return (v[:min(12, len(v) // 3)] if len(v) > 12 else "") + "…"
         return v
+    def number(shown):
+        """多于一项时标上第几项（“https://api. #2…”）：开头常常一样，靠编号才能分清，删除或换顺序后也能找回原值"""
+        return [f"{x[:-1]} #{i}…" if x else x for i, x in enumerate(shown, 1)] if len(shown) > 1 else shown
     def mh(v):
         # webhook 自定义请求头的值常带 Authorization: Bearer …
-        return [{**h, "value": m(h.get("value") or "") if len(h.get("value") or "") > 12 else
-                 ("…" if h.get("value") else "")} if isinstance(h, dict) else h for h in (v or [])]
+        v = [h for h in v or [] if isinstance(h, dict)]
+        return [{**h, "value": x} for h, x in zip(v, number([m(h.get("value") or "") for h in v]))]
     return {t: {k: (m(v) if k in SECRET else mh(v) if k == "headers" else v) for k, v in c.items()}
             for t, c in cfg.items()}
 
 
+def _restore(x, olds: list):
+    """列表里遮住的一项 → 原值。按编号找（只有一项时没有编号），对不上就报错，不猜"""
+    if not (isinstance(x, str) and x.endswith("…")):
+        return x
+    m = re.fullmatch(r"(.*) #(\d+)…", x, re.S)
+    i = int(m.group(2)) - 1 if m else 0
+    prefix = m.group(1) if m else x[:-1]
+    if (m or len(olds) == 1) and 0 <= i < len(olds) and str(olds[i] or "").startswith(prefix):
+        return olds[i]
+    raise ValueError("被遮住的地址或请求头对不上已保存的内容，请刷新页面后再改，或重新填写完整内容")
+
+
 def unmask(new: dict, old: dict) -> dict:
-    """以“…”结尾的值（列表按位置）沿用原值；发送地址改了时不沿用（要求重新填写密钥）"""
+    """以“…”结尾的值（列表按编号）沿用原值；发送地址改了时不沿用（要求重新填写密钥）"""
     out = dict(new)
     masked = any((isinstance(new.get(k), str) and new[k].endswith("…")) or
                  (isinstance(new.get(k), list) and any(isinstance(x, str) and x.endswith("…") for x in new[k]))
                  for k in SECRET)
-    if masked and any(str(new.get(k) or "").rstrip("…") != str(old.get(k) or "")[:len(str(new.get(k) or "").rstrip("…"))]
-                      for k in ADDRESS if k in new and not str(new.get(k) or "").endswith("…")):
-        raise ValueError("改了发送地址，请重新填写密钥 / 令牌")
     if isinstance(new.get("headers"), list):
-        oh = old.get("headers") if isinstance(old.get("headers"), list) else []
-        out["headers"] = [{**h, "value": oh[i].get("value", "")} if isinstance(h, dict) and str(h.get("value") or "").endswith("…")
-                          and i < len(oh) and isinstance(oh[i], dict) else h for i, h in enumerate(new["headers"])]
+        oh = [h.get("value") or "" for h in old.get("headers") or [] if isinstance(h, dict)]
+        out["headers"] = [{**h, "value": _restore(h.get("value") or "", oh)} if isinstance(h, dict) else h for h in new["headers"]]
     for k in SECRET & set(new):
         v, o = new[k], old.get(k)
         if isinstance(v, list):
-            ol = o if isinstance(o, list) else []
-            out[k] = [ol[i] if isinstance(x, str) and x.endswith("…") and i < len(ol) else x for i, x in enumerate(v)]
+            out[k] = [_restore(x, o if isinstance(o, list) else []) for x in v]
         elif isinstance(v, str) and v.endswith("…"):
             out[k] = o or ""
+
+    # 换成实际会保存的值之后再比地址，要完全一致：只比开头的话，删掉域名末尾几个字就能绕过
+    def addr(v):
+        return str(v or "").strip().rstrip("/")
+    changed = any(addr(out[k]) != addr(old.get(k)) for k in ADDRESS & set(new)
+                  if not (k == "proxy" and not addr(out[k])))   # 清空代理只是改回直连，密钥不会发到别处
+    # Webhook 的请求头会原样发给每个地址：多了新地址就不能沿用旧值
+    masked_headers = any(isinstance(h, dict) and str(h.get("value") or "").endswith("…") for h in new.get("headers") or [])
+    known = {addr(u) for u in old.get("urls") or []}
+    if (masked and changed) or (masked_headers and any(addr(u) and addr(u) not in known for u in out.get("urls") or [])):
+        raise ValueError("改了发送地址，请重新填写密钥 / 令牌 / 请求头")
     return out
 
 
 # ---------------- 发送（各渠道实现同 EasySub，失败抛异常） ----------------
+
+class TargetErrors(RuntimeError):
+    """一个渠道的多个接收目标里，有几个没发成功；errors = {目标编号: 报错}"""
+    def __init__(self, errors: dict[str, Exception]):
+        super().__init__(str(next(iter(errors.values()))))
+        self.errors = errors
+
+
+def target_id(target: str) -> str:
+    """接收目标存库用的编号：地址本身可能就是密钥，只存摘要"""
+    return hashlib.sha256(target.encode()).hexdigest()[:16]
+
+
+def targets_of(t: str, c: dict) -> list[str]:
+    """会逐个发送的渠道有哪些接收目标（编号）；其它渠道返回空"""
+    raw = {"feishu": lambda: _split(c.get("chat_ids", "")),
+           "qq": lambda: ["groups/" + x for x in _split(c.get("group_ids", ""))] + ["users/" + x for x in _split(c.get("user_ids", ""))],
+           "bark": lambda: [u for u in c.get("urls") or [] if u],
+           "webhook": lambda: [u for u in c.get("urls") or [] if u]}.get(t, list)()
+    return [target_id(x) for x in raw]
+
+
+def _each(conf: dict, targets: list[str], fn) -> None:
+    """逐个目标发送：一个失败不影响其它目标；conf["_done"] 里的（上次已成功）跳过，重试时就不会重复收到"""
+    done = conf.get("_done")
+    done = set() if done is None else done
+    errors = {}
+    for x in dict.fromkeys(targets):
+        if target_id(x) in done:
+            continue
+        try:
+            fn(x)
+            done.add(target_id(x))
+        except Exception as e:  # noqa: BLE001
+            errors[target_id(x)] = e
+    if errors:
+        raise TargetErrors(errors)
+
 
 def _split(csv: str) -> list[str]:
     return [x.strip() for x in (csv or "").replace("，", ",").split(",") if x.strip()]
@@ -198,13 +258,14 @@ def _send_feishu(conf: dict, subject: str, text: str) -> None:
         token = r.json().get("tenant_access_token")
         if not token:
             raise RuntimeError(f"飞书获取 token 失败：{r.text[:200]}")
-        for cid in chat_ids:
+        def one(cid):
             data = c.post("https://open.feishu.cn/open-apis/im/v1/messages", params={"receive_id_type": "chat_id"},
                           headers={"Authorization": f"Bearer {token}"},
                           json={"receive_id": cid, "msg_type": "text",
                                 "content": json.dumps({"text": _body(subject, text)}, ensure_ascii=False)}).json()
             if data.get("code", 0) != 0:
                 raise RuntimeError(f"飞书发送失败（{cid}）：{data.get('msg')}")
+        _each(conf, chat_ids, one)
 
 
 def _send_qq(conf: dict, subject: str, text: str) -> None:
@@ -221,12 +282,14 @@ def _send_qq(conf: dict, subject: str, text: str) -> None:
         if not token:
             raise RuntimeError(f"QQ 获取 access_token 失败：{r.text[:200]}")
         headers = {"Authorization": f"QQBot {token}", "Content-Type": "application/json"}
-        for kind, ids in (("groups", groups), ("users", users)):
-            for oid in ids:
-                resp = c.post(f"https://api.sgroup.qq.com/v2/{kind}/{oid}/messages", headers=headers,
-                              json={"content": _body(subject, text), "msg_type": 0})
-                if resp.status_code >= 300:
-                    raise RuntimeError(f"QQ {'群' if kind == 'groups' else '用户'} {oid} 发送失败：{resp.text[:200]}")
+
+        def one(target):
+            kind, oid = target.split("/", 1)
+            resp = c.post(f"https://api.sgroup.qq.com/v2/{kind}/{oid}/messages", headers=headers,
+                          json={"content": _body(subject, text), "msg_type": 0})
+            if resp.status_code >= 300:
+                raise RuntimeError(f"QQ {'群' if kind == 'groups' else '用户'} {oid} 发送失败：{resp.text[:200]}")
+        _each(conf, ["groups/" + x for x in groups] + ["users/" + x for x in users], one)
 
 
 def _send_bark(conf: dict, subject: str, text: str) -> None:
@@ -238,11 +301,12 @@ def _send_bark(conf: dict, subject: str, text: str) -> None:
         if conf.get(k):
             payload[k] = conf[k]
     with httpx.Client(timeout=15) as c:
-        for url in urls:
+        def one(url):
             resp = c.post(url.rstrip("/"), json=payload)
             resp.raise_for_status()
             if resp.json().get("code", 200) not in (200, 0):
                 raise RuntimeError(f"Bark 推送失败：{resp.text[:200]}")
+        _each(conf, urls, one)
 
 
 def _send_email(conf: dict, subject: str, text: str) -> None:
@@ -266,8 +330,8 @@ def _send_email(conf: dict, subject: str, text: str) -> None:
         with smtplib.SMTP(host, port, timeout=20) as s:
             try:
                 s.starttls(context=ssl.create_default_context())
-            except smtplib.SMTPException:
-                pass
+            except smtplib.SMTPException as e:   # 不加密就继续的话，密码和正文会明文传输
+                raise RuntimeError(f"SMTP 服务器无法启用 STARTTLS 加密，已中止发送（可改用 SSL 端口 465）：{e}") from e
             if user:
                 s.login(user, pwd)
             s.sendmail(sender, to_list, msg.as_string())
@@ -512,7 +576,8 @@ def _send_webhook(conf: dict, subject: str, text: str, event: str = "digest") ->
         headers["X-MyNews-Signature"] = hmac.new(conf["secret"].encode(), raw, hashlib.sha256).hexdigest()
     timeout = max(1, int(conf.get("timeout_ms") or 5000)) / 1000
     retries = max(0, min(10, int(conf.get("max_retries") or 0)))
-    for url in urls:
+
+    def one(url):
         last_err = None
         for _ in range(retries + 1):
             try:
@@ -524,6 +589,7 @@ def _send_webhook(conf: dict, subject: str, text: str, event: str = "digest") ->
                 last_err = e
         if last_err:
             raise RuntimeError(f"Webhook 发送失败（{url}）：{last_err}")
+    _each(conf, urls, one)
 
 
 _SENDERS = {"telegram": _send_telegram, "feishu": _send_feishu, "qq": _send_qq, "bark": _send_bark,
@@ -588,6 +654,11 @@ def fmt_of(t: str, c: dict) -> str:
     return "text"
 
 
+def is_card(t: str, c: dict) -> bool:
+    """企业微信文本卡片：描述只有 512 字节，放不下整期，只发摘要 + 跳转链接（群机器人不支持卡片，按文本发）"""
+    return t == "wecom" and c.get("mode") == "app" and c.get("msg_type") == "textcard"
+
+
 def limit_of(t: str, c: dict) -> tuple[int, str] | None:
     if t == "wecom" and fmt_of(t, c) == "md":
         return 3900, "bytes"   # 企业微信 markdown 上限 4096 字节，text 2048 字节
@@ -631,29 +702,47 @@ def _send_rich(t: str, c: dict, title: str, text: str, fmt: str):
             cl.post(c["url"], json={"text": text, "unfurl_links": False}).raise_for_status()
         return
     # 有单独标题栏的渠道传标题（正文里就不再重复报头）；其余渠道的报头已经在正文第一行，subject 传空
-    send_one(t, c, title if t in TITLE_FIELD else "", text)
+    send_one(t, c, title if t in TITLE_FIELD or is_card(t, c) else "", text)
 
 
-def deliver(t: str, c: dict, parts: list[tuple[str, str]]) -> dict:
-    """把一期拆好的几条消息 [(标题, 正文)] 依次发到一个渠道，每条失败重试。返回 {channel, ok, error, attempts, parts}"""
+def deliver(t: str, c: dict, parts: list[tuple[str, str]], skip: set[str] | None = None) -> dict:
+    """把一期拆好的几条消息 [(标题, 正文)] 依次发到一个渠道，每条失败重试，只重试没收到的目标。
+
+    skip：不用再发的目标编号（上次已完整收到）。返回 {channel, ok, error, attempts, parts, done}，done 是已完整收到的目标编号
+    """
     fmt = fmt_of(t, c)
-    attempts = 0
+    tries = 1 if t == "webhook" else RETRIES     # Webhook 有自己的重试次数设置，不再乘一遍
+    targets = targets_of(t, c)
+    skip = set(skip or ()) & set(targets)
+    attempts, dead = 0, {}
+    error = ""
     try:
         for title, text in parts:
-            for i in range(RETRIES):
+            if targets and not set(targets) - skip - set(dead):
+                break                            # 没有还能发的目标了
+            conf = {**c, "_done": skip | set(dead)}
+            for i in range(tries):
                 attempts += 1
                 try:
-                    _send_rich(t, c, title, text, fmt)
+                    _send_rich(t, conf, title, text, fmt)
                     break
-                except Exception:  # noqa: BLE001
-                    if i == RETRIES - 1:
-                        raise
+                except Exception as e:  # noqa: BLE001
+                    if i == tries - 1:
+                        if not isinstance(e, TargetErrors):
+                            raise
+                        dead.update(e.errors)    # 这几个目标放弃，其余目标继续收后面的几条
+                        break
                     time.sleep(RETRY_WAIT[min(i, len(RETRY_WAIT) - 1)])
-        r = {"channel": t, "ok": True, "error": ""}
+        if dead:
+            first = next(iter(dead.values()))
+            error = (f"{len(dead)}/{len(targets)} 个目标失败：" if len(targets) > 1 else "") + f"{type(first).__name__}: {str(first)[:300]}"
+        done = [x for x in targets if x not in dead]
     except Exception as e:  # noqa: BLE001
-        r = {"channel": t, "ok": False, "error": scrub_error(f"{type(e).__name__}: {str(e)[:300]}")[:200]}
+        error = f"{type(e).__name__}: {str(e)[:300]}"
+        done = [x for x in targets if x in skip]
+    r = {"channel": t, "ok": not error, "error": scrub_error(error)[:200]}
     _remember(r)
-    return {**r, "attempts": attempts, "parts": len(parts)}
+    return {**r, "attempts": attempts, "parts": len(parts), "done": done}
 
 
 def scrub_error(s: str) -> str:
