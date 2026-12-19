@@ -5,7 +5,7 @@ export default {
   nav: { label: 'Main', home: 'Today', history: 'History', settings: 'Settings', lang: '中文', theme: 'Toggle theme', logout: 'Sign out' },
   kind: { morning: 'Morning', noon: 'Midday', evening: 'Evening', manual: 'On demand' },
   issue: {
-    count: '{n} stories · {c} categories', none: 'No new articles in this issue.', points: 'Top stories', source: 'Source',
+    count: '{n} stories · {c} categories', none: 'No new articles in this issue.', points: 'Top stories', why: 'Impact: ', source: 'Source',
     aiFailed: 'AI summary failed: {e}. Showing local highlights.',
     allCats: 'All', searchPh: 'Filter headlines, sources or summaries…', noMatch: 'No matching stories.',
   },
@@ -62,8 +62,8 @@ export default {
     fulltextHint: 'The model first picks the important stories from the headlines. MyNews then opens those pages and passes the article text to the model. Sites that cannot be read fall back to the feed excerpt.',
     check: 'Test connection', checking: 'Checking…', checkOk: 'Connected. Model {m} responded in {s} s.',
     prompt: 'Extra prompt instructions (optional)',
-    promptPh: 'e.g. Focus on tech and macro news; keep summaries extra concise. Leave blank for the default prompt.',
-    test: 'Test with sample news', testOk: 'Connection works. Sample AI summary below.', testCats: 'Category summaries',
+    promptPh: 'e.g. Focus on tech and macro news; include figures and background. Leave blank for the default prompt.',
+    test: 'Test with recent news', testing: 'Summarizing, this may take minutes…', testOk: 'Test passed. Summarized from {n} candidate stories of the last 24 hours. Nothing was saved or sent.', testSample: 'Connection works. No news has been received yet, so this used three short built-in samples and does not reflect real results.', testCats: 'Category summaries',
     fallbackTitle: 'Local category highlights (default & fallback)',
   },
   sys: {

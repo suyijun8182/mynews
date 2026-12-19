@@ -2,6 +2,7 @@
 import { AlertTriangle, Search } from '@lucide/vue'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import AiPoints from './AiPoints.vue'
 import { hm, longDate, span } from '../format.js'
 
 const props = defineProps({ issue: { type: Object, required: true } })
@@ -60,14 +61,7 @@ const filteredSections = computed(() => {
 
     <section v-if="issue.ai_points && issue.ai_points.length" class="points" :aria-label="t('issue.points')">
       <h2>{{ t('issue.points') }}</h2>
-      <ol>
-        <li v-for="(p, i) in issue.ai_points" :key="i">
-          <span>{{ p.text }}</span>
-          <template v-for="(r, j) in p.refs" :key="j">
-            <a v-if="safeUrl(r.url)" class="ref" :href="safeUrl(r.url)" target="_blank" rel="noopener noreferrer" :title="r.title">{{ t('issue.source') }}</a>
-          </template>
-        </li>
-      </ol>
+      <AiPoints :points="issue.ai_points" />
     </section>
     <p v-else-if="issue.ai_error" class="ai-err" role="note"><AlertTriangle :size="16" aria-hidden="true" />{{ t('issue.aiFailed', { e: issue.ai_error }) }}</p>
 
@@ -138,7 +132,6 @@ const filteredSections = computed(() => {
 .cat-sum { margin: 0 0 10px; padding: 8px 10px; background: var(--wash); border-left: 2px solid var(--rule-strong); font-size: 14px; line-height: 1.6; color: var(--ink); }
 .highlight-groups a { overflow-wrap: anywhere; }
 .rep { margin-left: 6px; font-size: 12px; color: var(--muted); white-space: nowrap; }
-.ref { margin-left: 6px; font-size: 13px; white-space: nowrap; }
 .ai-err { display: flex; gap: 8px; align-items: flex-start; margin: 20px 0 0; padding: 10px 12px; border-left: 3px solid var(--warn);
   background: var(--wash); color: var(--ink); font-size: 14px; line-height: 1.6; }
 .ai-err svg { color: var(--warn); flex: none; margin-top: 3px; }

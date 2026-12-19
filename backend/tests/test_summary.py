@@ -163,3 +163,31 @@ def test_empty_summary_falls_back_to_content():
     from app import freshrss
     x = freshrss.parse_item({"id": "a/1", "title": "标题", "summary": {"content": ""}, "content": {"content": "<p>正文在这里</p>"}})
     assert x["summary"] == "正文在这里"
+
+
+def test_detailed_points_drop_only_unsupported_sentences():
+    """标题 + 详情 + 影响：数字没有依据的句子单独删掉，其余保留；标题不对时换成原标题"""
+    news = [{"title": "美国11月PPI同比上涨5.7%", "summary": "低于10月的6.1%。", "category": "金融", "url": ""},
+            {"title": "某公司发布财报", "summary": "营收增长。", "category": "金融", "url": ""}]
+    tr = model({"points": [
+        {"title": "PPI涨幅放缓至5.7%", "text": "11月同比上涨5.7%，低于10月的6.1%。市场预期为9.9%。", "why": "降息概率升至88%。", "refs": [1]},
+        {"title": "营收大增40%", "text": "公司营收增长。", "why": "", "refs": [2]}],
+        "categories": {"金融": "PPI涨幅放缓至5.7%。股指上涨3.3%。"}})
+    points, _, cats, _ = ai.summarize(CFG, news, transport=tr)
+    assert points == [{"title": "PPI涨幅放缓至5.7%", "text": "11月同比上涨5.7%，低于10月的6.1%。", "refs": [1]},
+                      {"title": "某公司发布财报", "text": "公司营收增长。", "refs": [2]}]
+    assert cats == {"金融": "PPI涨幅放缓至5.7%。"}
+
+
+def test_fallback_keeps_the_opening_of_the_report():
+    news = [{"title": f"标题{i}", "summary": "第一句。" + "长" * 170 + "。", "category": "c", "url": ""} for i in (1, 2)]
+    points, *_ = ai.summarize(CFG, news, transport=model({"points": [{"title": "x", "text": "下跌99%。", "refs": [1]}], "categories": {}}))
+    assert points == [{"title": "标题1", "text": "第一句。", "refs": [1]}]
+
+
+def test_detailed_points_are_pushed():
+    d = {"kind": "morning", "window_end": 1, "total": 1, "sections": [], "highlights": [],
+         "ai_points": [{"title": "结论", "text": "详情。", "why": "后续。", "refs": [{"title": "a", "url": "https://x/a"}]}]}
+    body = lambda fmt: digest.units(d, fmt)[-1][1]  # noqa: E731
+    assert body("text") == "1. 结论\n详情。\n影响：后续。\n   https://x/a"
+    assert body("html").startswith("<b>1. 结论</b>\n详情。\n<b>影响：</b>后续。")

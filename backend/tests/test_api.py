@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 
 from app import digest, notify, prefs
 from app.main import app
-from app.models import Setting
+from app.models import Article, Setting
 from fake import FakeFreshRSS, item
 
 
@@ -156,7 +156,14 @@ def test_ai_settings_test_and_issue_summarize(db, monkeypatch):
         )
         t = c.post("/api/settings/ai/test", headers=h, json=loc.json())
         assert t.status_code == 200
-        assert t.json() == {"ok": True, "points": [{"text": "AI 要点", "refs": [1]}], "categories": {"科技": "科技分类总结"}}
+        assert t.json()["points"][0]["text"] == "AI 要点" and t.json()["categories"] == {"科技": "科技分类总结"}
+        assert t.json()["articles"] == 0             # 还没有新闻：用示例
+        db.add(Article(id="r1", title="真实新闻", category="科技", url="https://x.com/r", crawled=int(time.time()) - 60))
+        db.commit()
+        t = c.post("/api/settings/ai/test", headers=h, json=loc.json()).json()
+        assert t["articles"] == 1 and t["points"][0]["refs"] == [{"title": "真实新闻", "url": "https://x.com/r"}]
+        db.query(Article).delete()
+        db.commit()
 
         # 对已有期别手动生成 AI 总结，列表 has_ai 与公开页同步更新
         prefs.put(db, "ai", {"enabled": False, "base_url": "http://127.0.0.1:11434/v1", "api_key": "", "model": "qwen2.5:7b"})

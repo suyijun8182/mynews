@@ -5,7 +5,7 @@ export default {
   nav: { label: '主导航', home: '本期', history: '历史', settings: '设置', lang: 'English', theme: '切换深浅色', logout: '退出登录' },
   kind: { morning: '早报', noon: '午间报', evening: '晚报', manual: '即时推送' },
   issue: {
-    count: '共 {n} 条 · {c} 个分类', none: '这一期没有新文章。', points: '今日要点', source: '原文',
+    count: '共 {n} 条 · {c} 个分类', none: '这一期没有新文章。', points: '今日要点', why: '影响：', source: '原文',
     aiFailed: 'AI 总结失败：{e}。本期展示本地分类精选。',
     allCats: '全部', searchPh: '筛选标题、来源或摘要…', noMatch: '没有匹配的新闻。',
   },
@@ -61,8 +61,8 @@ export default {
     fulltextHint: '模型先从标题中选出重要新闻，再由本服务打开这些新闻的原网站读取正文，交给模型总结。抓不到的网站会改用订阅源自带的摘要。',
     check: '测试连接', checking: '检测中…', checkOk: '连接正常，模型 {m} 可用（耗时 {s} 秒）。',
     prompt: '补充提示词（可选）',
-    promptPh: '例如：重点关注科技与财经动态，概括尽量精炼。留空则使用默认新闻编辑提示词。',
-    test: '用示例新闻测试', testOk: '测试成功，下面是 AI 生成的总结示例。', testCats: '分类总结',
+    promptPh: '例如：重点关注科技与财经动态，多写数据和背景。留空则使用默认新闻编辑提示词。',
+    test: '用最近的新闻测试', testing: '正在总结，可能要几分钟…', testOk: '测试成功。以上总结取自最近 24 小时的 {n} 条候选新闻，没有保存，也没有推送。', testSample: '接口正常。还没有收到新闻，以上用的是内置的三条简短示例，不代表实际效果。', testCats: '分类总结',
     fallbackTitle: '本地分类精选（默认与失败兜底）',
   },
   sys: {

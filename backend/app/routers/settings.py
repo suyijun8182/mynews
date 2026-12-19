@@ -1,11 +1,12 @@
 """设置页：FreshRSS、早晚报、AI 摘要、站点、推送渠道、版本更新。全部要登录。"""
 import re
+import time
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from app import __version__, ai, freshrss, notify, prefs, scheduler
+from app import __version__, ai, digest, freshrss, notify, prefs, scheduler
 from app.database import get_db
 from app.security import current_user
 
@@ -157,19 +158,20 @@ def list_ai_models(req: AIIn):
 
 
 @router.post("/settings/ai/test")
-def test_ai(req: AIIn):
-    """用示例新闻试一次，确认 OpenAI 兼容接口、Key、模型都能正常工作"""
+def test_ai(req: AIIn, db: Session = Depends(get_db)):
+    """用最近 24 小时的真实新闻完整跑一遍（选题、抓原文、总结），不存也不推；还没有新闻时用示例"""
     _url_ok(req.base_url, "接口地址")
     sample = [
         {"title": "示例：某地发布新一轮城市更新与轨交建设计划", "summary": "计划覆盖老旧小区改造与三条新地铁线路。", "category": "国内", "url": ""},
         {"title": "示例：开源社区发布新版本编程语言与编译器", "summary": "新版本带来显著性能改进和并发语法支持。", "category": "科技", "url": ""},
         {"title": "示例：新一代开源大模型发布，推理速度提升两倍", "summary": "支持更长上下文并在消费级显卡上可本地运行。", "category": "科技", "url": ""},
     ]
+    real = digest._ai_articles(digest.recent(db), int(time.time()))
     try:
-        points, _, categories, _ = ai.summarize(_ai_cfg(req), sample)
+        points, picked, categories, _ = ai.summarize(_ai_cfg(req), real or sample)
     except ai.AIError as e:
         raise HTTPException(400, str(e))
-    return {"ok": True, "points": points, "categories": categories}
+    return {"ok": True, "points": digest._format_ai_points(points, picked), "categories": categories, "articles": len(real)}
 
 
 # ---------------- 站点 ----------------

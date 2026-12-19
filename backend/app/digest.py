@@ -103,6 +103,13 @@ def collect(db, start: int, end: int) -> list[Article]:
     return out
 
 
+def recent(db, hours: int = 24) -> list[dict]:
+    """最近收到的文章（不管推没推过），按分类分组；测试 AI 总结用"""
+    chosen = prefs.get("freshrss").get("categories") or []
+    rows = db.scalars(select(Article).where(Article.crawled >= int(time.time()) - hours * 3600).order_by(Article.crawled.desc())).all()
+    return group([a for a in rows if _category(a, chosen)])
+
+
 def _item(a: Article) -> dict:
     return {"id": a.id, "title": a.title, "url": a.url or "", "source": a.source or "", "summary": a.summary or "",
             "crawled": a.crawled, "published": a.published}
@@ -118,7 +125,7 @@ def group(articles: list[Article]) -> list[dict]:
 
 
 def _format_ai_points(points: list[dict], picked: list[dict]) -> list[dict]:
-    return [{"text": p["text"], "refs": [{"title": picked[r - 1]["title"], "url": picked[r - 1]["url"]}
+    return [{**{k: p[k] for k in ("title", "text", "why") if p.get(k)}, "refs": [{"title": picked[r - 1]["title"], "url": picked[r - 1]["url"]}
                                          for r in p["refs"]]} for p in points]
 
 
@@ -290,7 +297,12 @@ def units(d: dict, fmt: str, per_category: int = highlights.PER_CATEGORY, link: 
         out.append(("ai", _bold("【今日要点】", fmt)))
         for i, p in enumerate(d["ai_points"], 1):
             urls = [r["url"] for r in p.get("refs") or [] if r.get("url")]
-            line = f"{i}. {_esc(p['text'], fmt)}"
+            if p.get("title"):
+                line = f"{_bold(f'{i}. ' + p['title'], fmt)}{br}{_esc(p['text'], fmt)}"
+                if p.get("why"):
+                    line += f"{br}{_bold('影响：', fmt)}{_esc(p['why'], fmt)}"
+            else:                                 # 旧的一期，或改用报道原标题的要点
+                line = f"{i}. {_esc(p['text'], fmt)}"
             if urls and fmt == "text":
                 line += "".join(f"\n   {u}" for u in urls)
             elif urls:

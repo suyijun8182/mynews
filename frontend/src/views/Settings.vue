@@ -108,7 +108,7 @@
               <textarea id="ai-prompt" class="input" rows="3" v-model="aiCfg.prompt" :placeholder="t('ai.promptPh')" maxlength="1000" />
             </div>
             <div v-if="aiPoints.length || Object.keys(aiCats).length" class="ai-preview">
-              <ol v-if="aiPoints.length" class="points"><li v-for="(p, i) in aiPoints" :key="i">{{ p.text }}</li></ol>
+              <AiPoints v-if="aiPoints.length" :points="aiPoints" />
               <div v-if="Object.keys(aiCats).length" class="cat-sums">
                 <div class="small muted">{{ t('ai.testCats') }}</div>
                 <p v-for="(text, cat) in aiCats" :key="cat" class="small"><strong>{{ cat }}</strong>：{{ text }}</p>
@@ -118,7 +118,7 @@
             <p v-if="okMsg" class="okc small" role="status">{{ okMsg }}</p>
             <div class="acts">
               <button type="button" class="btn" :disabled="!!busy" @click="checkAI">{{ busy === 'check' ? t('ai.checking') : t('ai.check') }}</button>
-              <button type="button" class="btn" :disabled="!!busy" @click="testAI">{{ busy === 'test' ? t('common.testing') : t('ai.test') }}</button>
+              <button type="button" class="btn" :disabled="!!busy" @click="testAI">{{ busy === 'test' ? t('ai.testing') : t('ai.test') }}</button>
               <button class="btn primary" :disabled="!!busy">{{ t('common.save') }}</button>
             </div>
           </form>
@@ -172,6 +172,7 @@ import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import http, { setAuth } from '../api.js'
 import FreshForm from '../components/FreshForm.vue'
+import AiPoints from '../components/AiPoints.vue'
 import NotifyChannels from '../components/NotifyChannels.vue'
 import { datetime } from '../format.js'
 
@@ -258,7 +259,8 @@ async function testAI() {
     const r = await http.post('/settings/ai/test', aiCfg.value, { timeout: ms })
     aiPoints.value = r.points || []
     aiCats.value = r.categories || {}
-  }, 'test', t('ai.testOk'))
+    okMsg.value = r.articles ? t('ai.testOk', { n: r.articles }) : t('ai.testSample')
+  }, 'test', null)
 }
 
 // 系统
@@ -335,7 +337,6 @@ watch(tab, loadTab, { immediate: true })
 .link-btn:hover { text-decoration: underline; text-underline-offset: 3px; }
 .link-btn:disabled { opacity: .45; cursor: not-allowed; text-decoration: none; }
 .ai-preview { display: flex; flex-direction: column; gap: 12px; padding: 12px 14px; background: var(--wash); border-left: 3px solid var(--rule-strong); }
-.points { margin: 0; padding: 0 0 0 22px; font-size: 14.5px; }
 .cat-sums { display: flex; flex-direction: column; gap: 4px; padding-top: 8px; border-top: 1px solid var(--rule); }
 .ver p { margin: 0 0 8px; }
 .code { margin: 8px 0 0; padding: 10px 12px; background: var(--wash); font: 13px var(--mono); overflow-x: auto; }
