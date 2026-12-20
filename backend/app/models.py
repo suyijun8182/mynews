@@ -23,26 +23,27 @@ class Setting(Base):
 
 
 class Article(Base):
-    """从 FreshRSS 拉来的文章缓存。first_issue 记录它第一次进了哪一期，用来避免重复推送"""
+    """文章缓存。first_issue 记录它第一次进了哪一期，用来避免重复推送"""
     __tablename__ = "articles"
-    id = Column(String(64), primary_key=True)            # FreshRSS 条目 ID（长格式里的 16 位十六进制）
+    id = Column(String(64), primary_key=True)            # FreshRSS 条目 ID 或 rss: 加链接摘要
     title = Column(String(500), nullable=False)
     url = Column(String(1000))
     source = Column(String(255))                         # 订阅源名称
     category = Column(String(255))                       # FreshRSS 分类（label），有多个时是第一个
     categories = Column(Text)                            # 全部分类（JSON 数组）；旧数据为空
     summary = Column(String(500))                        # 正文去掉 HTML 后的开头一段
-    crawled = Column(BigInteger, nullable=False)         # 进入 FreshRSS 的时间（秒）：早晚报按它划时间窗口
+    crawled = Column(BigInteger, nullable=False)         # 文章入库时间（秒）：早晚报按它划时间窗口
     published = Column(BigInteger)
+    checked = Column(BigInteger)                         # 快讯已判断的时间（秒）
     first_issue = Column(Integer)
     __table_args__ = (Index("ix_articles_crawled", "crawled"), Index("ix_articles_issue", "first_issue"))
 
 
 class Issue(Base):
-    """一期早报 / 晚报 / 手动推送"""
+    """一期快讯 / 早报 / 午间报 / 晚报 / 手动推送"""
     __tablename__ = "issues"
     id = Column(Integer, primary_key=True, autoincrement=True)
-    kind = Column(String(16), nullable=False)            # morning | noon | evening | manual
+    kind = Column(String(16), nullable=False)            # morning | noon | evening | manual | flash
     window_start = Column(BigInteger, nullable=False)
     window_end = Column(BigInteger, nullable=False)
     created = Column(BigInteger, nullable=False)

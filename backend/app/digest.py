@@ -1,6 +1,6 @@
-"""早报 / 午间报 / 晚报：划时间窗口 → 从 FreshRSS 同步文章 → 分类与本地精选 → （可选）AI 选题、抓原文、总结 → 存成一期 → 按渠道排版拆分推送。
+"""早报 / 午间报 / 晚报：划时间窗口 → 同步新闻源 → 分类与本地精选 → （可选）AI 选题、抓原文、总结 → 存成一期 → 按渠道排版拆分推送。
 
-时间窗口按“进入 FreshRSS 的时间”算：
+时间窗口按文章入库时间算：
 - 早报 / 午间报 / 晚报：从上一个已开启的推送时间到本次推送时间。三期都开时，早报覆盖前一天 20:00～今天 08:00，
   午间报覆盖 08:00～12:00，晚报覆盖 12:00～20:00；只开一个时覆盖 24 小时。
 - 立即推送：从上一期的结束时间到现在（最多往前 24 小时）。
@@ -16,14 +16,33 @@ from datetime import datetime, timedelta
 
 from sqlalchemy import delete, select
 
-from app import ai, freshrss, highlights, notify, prefs
+from app import ai, feeds, freshrss, highlights, notify, prefs
 from app.config import get_settings
-from app.models import Article, Delivery, Issue
+from app.models import Article, Delivery, Issue, Setting
 
-KIND_NAME = {"morning": "早报", "noon": "午间报", "evening": "晚报", "manual": "即时推送"}
+KIND_NAME = {"morning": "早报", "noon": "午间报", "evening": "晚报", "manual": "即时推送", "flash": "快讯"}
 WEEKDAY = "一二三四五六日"
 UNCATEGORIZED = "未分类"
 MANUAL_MAX = 86400
+
+
+def upgrade(db):
+    """只在首次启用快讯时调整三报。没开 AI 的老用户仍按原时间收报。"""
+    if db.get(Setting, "flash") is not None:
+        return
+    if db.get(Setting, "freshrss") is None or prefs.get("ai")["enabled"]:
+        prefs.raw_set(db, "schedule", {**prefs.get("schedule"), **{k + "_on": False for k in prefs.EDITIONS}})
+    prefs.raw_set(db, "flash", prefs.DEFAULTS["flash"])
+    db.commit()
+
+
+def has_fresh():
+    fr = prefs.get("freshrss")
+    return bool(fr["url"] and fr["username"] and fr["api_password"])
+
+
+def has_source():
+    return has_fresh() or bool(feeds.enabled())
 
 
 def _tz():
@@ -57,36 +76,81 @@ def window(kind: str, now: float | None = None, sched: dict | None = None, last_
     return int(prev.timestamp()), int(end.timestamp())
 
 
-def sync(db, since: int, client: freshrss.Client | None = None) -> int:
+def sync(db, since: int, client: freshrss.Client | None = None, now=None) -> int:
     """把 since 之后进入 FreshRSS 的文章存进本地缓存，返回新增条数"""
     cfg = prefs.get("freshrss")
     own = client is None
-    client = client or freshrss.Client(cfg["url"], cfg["username"], cfg["api_password"])
     try:
+        client = client or freshrss.Client(cfg["url"], cfg["username"], cfg["api_password"])
         items = client.items_since(since)
+    except freshrss.FreshRSSError:
+        raise
+    except Exception as e:  # 地址错误或服务端返回的条目格式异常
+        raise freshrss.FreshRSSError(f"读取 FreshRSS 失败：{type(e).__name__}") from e
     finally:
-        if own:
+        if own and client is not None:
             client.close()
+    return _store(db, items, int(now if now is not None else time.time()))
+
+
+def _store(db, items, now):
+    if not items:
+        return 0
     have = {}
     for i in range(0, len(items), 500):
         have.update((a.id, a) for a in db.scalars(select(Article).where(Article.id.in_([x["id"] for x in items[i:i + 500]]))))
-    new = 0
+    pending = {}
     for x in items:
         old = have.get(x["id"])
         if old is None:
-            have[x["id"]] = a = Article(**x)
-            db.add(a)
-            new += 1
+            pending[x["id"]] = x
         elif old.first_issue is None:      # 还没推过：标题、摘要、分类跟着源站更新；入库时间不动，免得跑到别的窗口
             for k, v in x.items():
                 if k not in ("id", "crawled"):
                     setattr(old, k, v)
     db.flush()
+    if not pending:
+        return 0
+
+    # 先更新旧文章的分类。库里和本批次中，只有会被收录的文章才占用链接。
+    chosen = prefs.get("freshrss").get("categories") or []
+    recent = select(Article.id, Article.url, Article.category, Article.categories).where(Article.crawled >= now - 172800)
+    links = {a.url for a in db.execute(recent) if a.url and _category(a, chosen)}
+    new = 0
+    for x in pending.values():
+        if x["url"] in links:
+            continue
+        a = Article(**x)
+        if a.url and _category(a, chosen):
+            links.add(a.url)
+        db.add(a)
+        new += 1
+    db.flush()
     return new
+
+
+def gather(db, since, client=None, strict=True, now=None):
+    now = int(now if now is not None else time.time())
+    if client is not None or has_fresh():
+        try:
+            sync(db, since, client, now)
+        except freshrss.FreshRSSError as e:
+            if strict:
+                raise
+            print(f"[flash] FreshRSS 同步失败：{str(e).split('?')[0][:120]}", flush=True)
+    items = feeds.fetch(now)
+    if items:
+        known = set(db.scalars(select(Article.source).where(Article.id.like("rss:%")).distinct()))
+        for x in items:
+            if x["source"] not in known:
+                x["crawled"] = x["published"] if x["published"] is not None else now - 86400
+        _store(db, items, now)
 
 
 def _category(a: Article, chosen: list[str]) -> str:
     """文章归到哪个分类：有多个分类时，优先归到用户勾选的；一个都没勾中返回空"""
+    if a.id.startswith("rss:"):
+        return a.category
     cats = json.loads(a.categories) if a.categories else [a.category or UNCATEGORIZED]
     return next((c for c in cats if not chosen or c in chosen), "")
 
@@ -125,7 +189,7 @@ def group(articles: list[Article]) -> list[dict]:
 
 
 def _format_ai_points(points: list[dict], picked: list[dict]) -> list[dict]:
-    return [{**{k: p[k] for k in ("title", "text", "why") if p.get(k)}, "refs": [{"title": picked[r - 1]["title"], "url": picked[r - 1]["url"]}
+    return [{**{k: p[k] for k in ("theme", "title", "text", "why") if p.get(k)}, "refs": [{"title": picked[r - 1]["title"], "url": picked[r - 1]["url"]}
                                          for r in p["refs"]]} for p in points]
 
 
@@ -149,19 +213,20 @@ def _apply_choice(sections: list[dict], end: int, picked: list[dict], choice: di
 
 
 def build(db, kind: str, start: int, end: int, ai_transport=None) -> dict:
-    """生成一期的内容（不存库）：{kind, window, total, sections, highlights, ai_points, ai_categories, ai_error}"""
-    arts = collect(db, start, end)
+    """生成一期的内容（不存库）：{kind, window, total, sections, highlights, ai_points, ai_brief, ai_error}"""
+    # 手动检查要包含刚刚抓到的订阅，定时三报仍用左闭右开的窗口。
+    arts = collect(db, start, end + 1 if kind == "manual" else end)
     data = {"kind": kind, "window_start": start, "window_end": end, "total": len(arts),
-            "sections": group(arts), "ai_points": None, "ai_categories": None, "ai_error": None,
+            "sections": group(arts), "ai_points": None, "ai_brief": None, "ai_categories": None, "ai_error": None,
             "_ids": [a.id for a in arts]}
     data["highlights"] = highlights.select(data["sections"], end)
     cfg = prefs.get("ai")
     if cfg.get("enabled") and arts:
         try:
-            points, picked, categories, choice = ai.summarize(cfg, _ai_articles(data["sections"], end), transport=ai_transport)
+            points, picked, brief, choice = ai.summarize(cfg, _ai_articles(data["sections"], end), transport=ai_transport)
             data["highlights"] = _apply_choice(data["sections"], end, picked, choice)
             data["ai_points"] = _format_ai_points(points, picked) or None
-            data["ai_categories"] = categories or None
+            data["ai_brief"] = brief or None
         except ai.AIError as e:
             data["ai_error"] = str(e)[:300]
     return data
@@ -170,8 +235,8 @@ def build(db, kind: str, start: int, end: int, ai_transport=None) -> dict:
 def save(db, data: dict) -> Issue:
     """存成一期，并把这些文章标记为已推过"""
     payload = {"sections": data["sections"], "highlights": data.get("highlights")}
-    if data.get("ai_categories"):
-        payload["ai_categories"] = data["ai_categories"]
+    if data.get("ai_brief"):
+        payload["ai_brief"] = data["ai_brief"]
     it = Issue(kind=data["kind"], window_start=data["window_start"], window_end=data["window_end"],
                created=int(time.time()), total=data["total"],
                content=json.dumps(payload, ensure_ascii=False),
@@ -181,7 +246,7 @@ def save(db, data: dict) -> Issue:
     db.flush()
     ids = data.get("_ids") or []
     for i in range(0, len(ids), 500):
-        db.query(Article).filter(Article.id.in_(ids[i:i + 500])).update({Article.first_issue: it.id}, synchronize_session=False)
+        db.query(Article).filter(Article.id.in_(ids[i:i + 500])).update({Article.first_issue: it.id}, synchronize_session="evaluate")
     return it
 
 
@@ -192,7 +257,8 @@ def issue_dict(it: Issue, with_token: bool = False) -> dict:
            "created": it.created, "total": it.total, "sections": sections,
            "highlights": content.get("highlights") if content.get("highlights") is not None else highlights.select(sections, it.window_end),
            "ai_points": json.loads(it.ai_points) if it.ai_points else None,
-           "ai_categories": content.get("ai_categories") or None,
+           "ai_brief": content.get("ai_brief") or None,              # 总览和主题；0.1.6 及以前的期没有
+           "ai_categories": content.get("ai_categories") or None,    # 只有旧的期才有
            "ai_error": it.ai_error, "status": it.status, "has_previous": bool(content.get("previous"))}
     if with_token:
         out["token"] = it.token
@@ -201,7 +267,7 @@ def issue_dict(it: Issue, with_token: bool = False) -> dict:
 
 def _summary_of(it: Issue, content: dict) -> dict:
     return {"ai_points": it.ai_points, "ai_error": it.ai_error,
-            "ai_categories": content.get("ai_categories"), "highlights": content.get("highlights")}
+            "ai_brief": content.get("ai_brief"), "ai_categories": content.get("ai_categories"), "highlights": content.get("highlights")}
 
 
 def restore_summary(db, it: Issue) -> dict:
@@ -212,8 +278,8 @@ def restore_summary(db, it: Issue) -> dict:
         return issue_dict(it)
     content["previous"] = _summary_of(it, content)
     it.ai_points, it.ai_error = prev["ai_points"], prev["ai_error"]
-    for k in ("ai_categories", "highlights"):
-        if prev[k] is None:
+    for k in ("ai_brief", "ai_categories", "highlights"):
+        if prev.get(k) is None:
             content.pop(k, None)
         else:
             content[k] = prev[k]
@@ -229,16 +295,14 @@ def summarize_issue(db, it: Issue, ai_transport=None) -> dict:
     articles = _ai_articles(sections, it.window_end)
     if not articles:
         return issue_dict(it)
-    points, picked, categories, choice = ai.summarize(prefs.get("ai"), articles, transport=ai_transport)
+    points, picked, brief, choice = ai.summarize(prefs.get("ai"), articles, transport=ai_transport)
     content["previous"] = _summary_of(it, content)
     content["highlights"] = _apply_choice(sections, it.window_end, picked, choice)
     fmt_points = _format_ai_points(points, picked)
     it.ai_points = json.dumps(fmt_points, ensure_ascii=False) if fmt_points else None
     it.ai_error = None
-    if categories:
-        content["ai_categories"] = categories
-    else:
-        content.pop("ai_categories", None)
+    content["ai_brief"] = brief
+    content.pop("ai_categories", None)
     it.content = json.dumps(content, ensure_ascii=False)
     db.commit()
     return issue_dict(it)
@@ -247,6 +311,8 @@ def summarize_issue(db, it: Issue, ai_transport=None) -> dict:
 # ---------------- 排版与拆分 ----------------
 def headline(d: dict) -> str:
     when = datetime.fromtimestamp(d["window_end"], _tz())
+    if d["kind"] == "flash" and not d.get("ai_brief"):
+        return f"快讯 · {when.month}月{when.day}日 {when:%H:%M}"
     return f"我的新闻 · {KIND_NAME.get(d['kind'], d['kind'])} · {when.month}月{when.day}日 周{WEEKDAY[when.weekday()]}"
 
 
@@ -282,32 +348,66 @@ def _bold(s: str, fmt: str) -> str:
     return {"html": f"<b>{_esc(s, fmt)}</b>", "md": f"**{s}**", "slack": f"*{s}*"}.get(fmt, s)
 
 
+def _sources(p: dict, fmt: str) -> str:
+    """要点末尾的原文链接"""
+    urls = [r["url"] for r in p.get("refs") or [] if r.get("url")]
+    if fmt == "text":
+        return "".join(f"\n   {u}" for u in urls)
+    return "（" + "、".join(_link("原文" if len(urls) == 1 else f"原文{n}", u, fmt) for n, u in enumerate(urls, 1)) + "）" if urls else ""
+
+
+BULLET = "▪ "
+
+
+def _brief_units(d: dict, brief: dict, fmt: str, br: str) -> list[tuple[str, str]]:
+    """总览 + 各主题：脉络在前，下面是这个主题里的每件事"""
+    out = []
+    if brief.get("overview"):
+        out += [("ai", _bold("【今日总览】", fmt)), ("ai", _esc(brief["overview"], fmt))]
+    for th in brief["themes"]:
+        sec = "theme:" + th["name"]
+        out.append((sec, _bold(f"【{th['name']}】", fmt)))
+        if th.get("insight"):
+            out.append((sec, _esc(th["insight"], fmt)))
+        for p in d["ai_points"]:
+            if p.get("theme") == th["name"]:
+                body = f"{br}{_esc(p['text'], fmt)}" if p.get("title") else ""
+                out.append((sec, _bold(BULLET + (p.get("title") or p["text"]), fmt) + body + _sources(p, fmt)))
+    return out
+
+
 def units(d: dict, fmt: str, per_category: int = highlights.PER_CATEGORY, link: str = "", with_header: bool = True) -> list[tuple[str, str]]:
     """一期拆成排版好的小块 [(所属段落标题, 文本)]，拆分消息时按块装箱；段落标题用于续页时重复小标题"""
     br = "\n\n" if fmt == "md" else "\n"     # 钉钉 / 企业微信的 Markdown 要空一行才换行
     out: list[tuple[str, str]] = []
-    sections = d.get("highlights")
+    flash = d["kind"] == "flash" and not d.get("ai_brief")
+    sections = [] if flash else d.get("highlights")
     if sections is None:
         sections = highlights.select(d["sections"], d["window_end"])
     cats = len(sections)
     count = sum(len(s["items"][:highlights.PER_CATEGORY]) for s in sections)
-    stat = f"共 {d['total']} 篇报道，来自 {cats} 个分类，精选 {count} 件事"
-    out.append(("", (_bold(headline(d), fmt) + br if with_header else "") + _esc(stat, fmt)))
-    if d.get("ai_points"):
-        out.append(("ai", _bold("【今日要点】", fmt)))
+    brief = d.get("ai_brief") if d.get("ai_points") else None
+    stat = f"共 {d['total']} 篇报道，来自 {cats} 个分类，" + (
+        f"归纳为 {len(brief['themes'])} 个主题、{len(d['ai_points'])} 件事" if brief else f"精选 {count} 件事")
+    if flash:
+        if with_header:
+            out.append(("", _bold(headline(d), fmt)))
+    else:
+        out.append(("", (_bold(headline(d), fmt) + br if with_header else "") + _esc(stat, fmt)))
+    if brief:
+        out += _brief_units(d, brief, fmt, br)
+        sections = []                 # 每件事已经写在主题里，不再列一遍标题
+    elif d.get("ai_points"):
+        if not flash:
+            out.append(("ai", _bold("【今日要点】", fmt)))
         for i, p in enumerate(d["ai_points"], 1):
-            urls = [r["url"] for r in p.get("refs") or [] if r.get("url")]
             if p.get("title"):
                 line = f"{_bold(f'{i}. ' + p['title'], fmt)}{br}{_esc(p['text'], fmt)}"
                 if p.get("why"):
                     line += f"{br}{_bold('影响：', fmt)}{_esc(p['why'], fmt)}"
             else:                                 # 旧的一期，或改用报道原标题的要点
                 line = f"{i}. {_esc(p['text'], fmt)}"
-            if urls and fmt == "text":
-                line += "".join(f"\n   {u}" for u in urls)
-            elif urls:
-                line += "（" + "、".join(_link("原文" if len(urls) == 1 else f"原文{n}", u, fmt) for n, u in enumerate(urls, 1)) + "）"
-            out.append(("ai", line))
+            out.append(("" if flash else "ai", line + _sources(p, fmt)))
     elif d.get("ai_error"):   # 原因可能带供应商的原始报错，只在登录后的网页上显示
         out.append(("", _esc("（AI 总结失败，本期仅列分类精选）", fmt)))
     ai_cats = d.get("ai_categories") or {}
@@ -342,13 +442,13 @@ def split(us: list[tuple[str, str]], limit: tuple[int, str] | None, fmt: str) ->
     """按渠道上限把小块装箱成几条消息；换条时如果正处在某个分类中间，重复它的小标题并注明“续”"""
     sep = "\n\n"
 
-    def gap(prev_sec, sec):
-        """段落之间空一行；同一段里的条目紧挨着（Markdown 要空行才换行，照样空一行）"""
-        return "\n" if fmt != "md" and sec and sec == prev_sec else sep
+    def gap(prev_sec, sec, text=""):
+        """段落之间、主题里的每件事之间空一行；同一段里的其它条目紧挨着（Markdown 要空行才换行，照样空一行）"""
+        return "\n" if fmt != "md" and sec and sec == prev_sec and BULLET not in text[:8] else sep
     if not limit:
         out, prev = "", None
         for sec, text in us:
-            out = (out + gap(prev, sec) + text) if out else text
+            out = (out + gap(prev, sec, text) + text) if out else text
             prev = sec
         return [out]
     n, unit = limit
@@ -358,7 +458,7 @@ def split(us: list[tuple[str, str]], limit: tuple[int, str] | None, fmt: str) ->
         if sec and sec not in heads:
             heads[sec] = text          # 每段第一块就是小标题
         text = _cut(text, n, unit)
-        cand = (cur + gap(cur_sec, sec) + text) if cur else text
+        cand = (cur + gap(cur_sec, sec, text) + text) if cur else text
         if _size(cand, unit) <= n:
             cur, cur_sec = cand, sec
             continue
@@ -379,6 +479,8 @@ CARD_BYTES = 500     # 企业微信卡片描述上限 512 字节
 def _card(d: dict) -> str:
     """卡片里的摘要：放得下几条就放几条，不把一条截成半句"""
     out = ""
+    if d.get("ai_brief"):      # 总览留出位置给各主题的标题
+        d = {**d, "ai_brief": {**d["ai_brief"], "overview": _cut(d["ai_brief"].get("overview") or "", 200, "bytes")}}
     for sec, text in units({**d, "ai_points": [{**p, "refs": []} for p in d.get("ai_points") or []]}, "text", with_header=False):
         line = text.split("\n", 1)[0]          # 只要标题，不要网址
         cand = f"{out}\n{line}" if out else line
@@ -390,12 +492,16 @@ def _card(d: dict) -> str:
 
 def messages(d: dict, t: str, c: dict, token: str | None = None) -> list[tuple[str, str]]:
     """一期在某个渠道上的消息列表 [(标题, 正文)]"""
-    if notify.is_card(t, c):
-        return [(headline(d), _card(d))]
-    fmt = notify.fmt_of(t, c)
-    with_header = t not in notify.TITLE_FIELD
-    bodies = split(units(d, fmt, link=public_link(d, token), with_header=with_header), notify.limit_of(t, c), fmt)
     title = headline(d)
+    flash = d["kind"] == "flash" and not d.get("ai_brief")
+    if flash and d.get("ai_points") and (t in notify.TITLE_FIELD or notify.is_card(t, c)):
+        first, n = d["ai_points"][0], len(d["ai_points"])
+        title = "快讯 · " + (first.get("title") or first["text"]) + (f" 等 {n} 条" if n > 1 else "")
+    if notify.is_card(t, c):
+        return [(title, _card(d))]
+    fmt = notify.fmt_of(t, c)
+    with_header = flash or t not in notify.TITLE_FIELD
+    bodies = split(units(d, fmt, link=public_link(d, token), with_header=with_header), notify.limit_of(t, c), fmt)
     if len(bodies) == 1:
         return [(title, bodies[0])]
     total = len(bodies)
@@ -451,7 +557,7 @@ def push(db, it: Issue, types: list[str] | None = None, resume: bool = False) ->
 
 
 def last_end(db) -> int | None:
-    return db.scalar(select(Issue.window_end).order_by(Issue.window_end.desc()).limit(1))
+    return db.scalar(select(Issue.window_end).where(Issue.kind != "flash").order_by(Issue.window_end.desc()).limit(1))
 
 
 def run(db, kind: str, now: float | None = None, client=None, ai_transport=None) -> Issue:
@@ -462,7 +568,7 @@ def run(db, kind: str, now: float | None = None, client=None, ai_transport=None)
         done = db.scalar(select(Issue).where(Issue.kind == kind, Issue.window_end == end))
         if done is not None:
             return done
-    sync(db, start - 60, client)
+    gather(db, start - 60, client, now=end if kind == "manual" else now)
     data = build(db, kind, start, end, ai_transport)
     it = save(db, data)
     db.commit()   # 先存好再推：推完才存的话，存失败就会丢记录，下次又推一遍
@@ -475,7 +581,7 @@ def run(db, kind: str, now: float | None = None, client=None, ai_transport=None)
 def preview(db, kind: str = "manual", now: float | None = None, client=None, ai_transport=None) -> dict:
     """网页预览：同样同步、生成，但不存期、不标记已推"""
     start, end = window(kind, now, last_end=last_end(db) if kind == "manual" else None)
-    sync(db, start - 60, client)
+    gather(db, start - 60, client, now=end if kind == "manual" else now)
     db.commit()
     data = build(db, kind, start, end, ai_transport)
     data.pop("_ids", None)

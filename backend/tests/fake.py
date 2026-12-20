@@ -71,8 +71,9 @@ def ai_transport(content: str | None = None, status: int = 200):
             return httpx.Response(status, json={"error": {"message": "quota exceeded"}})
         text = content if content is not None else json.dumps(
             {
-                "points": [{"text": "要点一：重要进展", "refs": [1]}, {"text": "要点二：另一件事", "refs": [2, 99]}],
-                "categories": {"科技": "科技领域迎来多项进展。"},
+                "overview": "今天科技领域进展集中。",
+                "themes": [{"name": "科研突破", "insight": "两件事都指向研发提速。",
+                            "items": [{"text": "要点一：重要进展", "refs": [1]}, {"text": "要点二：另一件事", "refs": [2, 99]}]}],
             },
             ensure_ascii=False,
         )

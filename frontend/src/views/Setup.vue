@@ -56,6 +56,7 @@
       <!-- 3. FreshRSS -->
       <template v-else-if="step === 'fresh'">
         <h2>{{ t('setup.freshTitle') }}</h2>
+        <p class="muted intro">{{ t('setup.optional') }}</p>
         <FreshForm :save-text="t('setup.next')" @saved="step = 'channels'" />
         <div class="skip"><button class="btn ghost sm" @click="step = 'channels'">{{ t('setup.later') }}</button></div>
       </template>

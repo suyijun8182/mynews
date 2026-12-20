@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from fastapi.testclient import TestClient
 
-from app import database, digest, freshrss, main, notify, prefs, scheduler
+from app import database, digest, feeds, freshrss, main, notify, prefs, scheduler
 from app.models import Article, Delivery, Issue
 from fake import FakeFreshRSS, ai_transport, item
 from test_api import login
@@ -83,8 +83,9 @@ def test_missed_window_edges(db):
     setup_prefs(db, morning="08:00", noon="08:30", noon_on=False)
     assert scheduler.missed(ts(29, 8, 45)) == ["morning"]              # 关掉的不补
     prefs.put(db, "freshrss", {"url": ""})
+    prefs.put(db, "feeds", {"off": [f["id"] for f in feeds.BUILTIN]})
     db.commit()
-    assert scheduler.missed(ts(29, 8, 45)) == []                       # 没连 FreshRSS
+    assert scheduler.missed(ts(29, 8, 45)) == []                       # 所有新闻源都已关闭
 
 
 def test_catch_up_failure_does_not_block_next(db, monkeypatch):

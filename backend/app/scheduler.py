@@ -1,4 +1,4 @@
-"""定时任务：早报 / 午间报 / 晚报按网页上设的时间推送，每天清理过期数据，数据库断开时自动重连。"""
+"""定时任务：快讯、早报 / 午间报 / 晚报按网页上设的时间推送，每天清理过期数据，数据库断开时自动重连。"""
 import threading
 import time
 from datetime import datetime, timedelta
@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 from apscheduler.schedulers.background import BackgroundScheduler
 from sqlalchemy import select
 
-from app import database, digest, prefs
+from app import database, digest, flash, prefs
 from app.config import get_settings
 from app.models import Issue
 
@@ -42,6 +42,18 @@ def run_issue(kind: str, wait: bool = True):
         _run_lock.release()
 
 
+def run_flash(force=False):
+    if not _run_lock.acquire(blocking=not force):
+        raise Busy("正在生成或推送一期新闻，请稍候")
+    try:
+        if not force and not prefs.get("flash")["on"]:
+            return
+        with database.session() as db:
+            return flash.run(db, force=force)
+    finally:
+        _run_lock.release()
+
+
 def is_running_issue() -> bool:
     """是否正在生成或推送一期"""
     return _run_lock.locked()
@@ -57,15 +69,18 @@ def _run_or_retry(kind: str):
 
 def _job(kind: str):
     def run():
-        if database.is_configured() and prefs.get("freshrss").get("url"):
-            _run_or_retry(kind)
+        if database.is_configured() and digest.has_source():
+            if kind == "flash":
+                run_flash()
+            else:
+                _run_or_retry(kind)
     return run
 
 
 def missed(now: float | None = None) -> list[str]:
     """最近 1 小时内到了时间、却没有生成的期别，按时间先后"""
     now = now or time.time()
-    if not database.is_configured() or not prefs.get("freshrss").get("url"):
+    if not database.is_configured() or not digest.has_source():
         return []
     s = prefs.get("schedule")
     due = []
@@ -117,9 +132,17 @@ def reschedule():
         return
     try:
         s = prefs.get("schedule")
+        f = prefs.get("flash")
     except Exception:  # noqa: BLE001
         # 启动时数据库在后台连接：引擎已建好、表还没建完就会查失败。先按默认时间排，连好后 _on_db_ready 会再排一次
         s = prefs.DEFAULTS["schedule"]
+        f = prefs.DEFAULTS["flash"]
+    if _sched.get_job("flash"):
+        _sched.remove_job("flash")
+    if f["on"]:
+        step = f["interval"]
+        _sched.add_job(_safe(_job("flash"), "flash"), "cron", id="flash", hour="*/2" if step == 120 else "*",
+                       minute=0 if step >= 60 else f"*/{step}", max_instances=1, coalesce=True)
     for kind in prefs.EDITIONS:
         if _sched.get_job(kind):
             _sched.remove_job(kind)
@@ -135,7 +158,7 @@ def next_runs() -> dict:
         return {}
     out = {}
     now = datetime.now(_sched.timezone)
-    for kind in prefs.EDITIONS:
+    for kind in (*prefs.EDITIONS, "flash"):
         j = _sched.get_job(kind)
         # 调度器没启动时（测试）任务还没有 next_run_time，直接问触发器
         nxt = j.trigger.get_next_fire_time(None, now) if j else None
@@ -143,14 +166,13 @@ def next_runs() -> dict:
     return out
 
 
-def start(run_jobs: bool = True):
+def start(run_jobs: bool = True, wait_for_db: bool = False):
     global _sched
     _sched = BackgroundScheduler(timezone=get_settings().tz)
     _sched.add_job(_safe(_cleanup, "cleanup"), "cron", hour=3, minute=30, max_instances=1, coalesce=True)
     _sched.add_job(_safe(_reconnect, "db-reconnect"), "interval", seconds=30, max_instances=1, coalesce=True)
-    reschedule()
-    if database.is_configured():   # 数据库可能比调度器先就绪，那次 ready hook 里还没有调度器
-        catch_up_soon()
+    if not wait_for_db:
+        reschedule()
     if run_jobs:
         _sched.start()
 

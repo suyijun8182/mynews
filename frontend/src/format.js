@@ -44,6 +44,12 @@ export function span(a, b) {
   return longDate(a) === longDate(b) ? `${md(a)} ${hm(a)}–${hm(b)}` : `${datetime(a)} – ${datetime(b)}`
 }
 
+export function flashStatus(last) {
+  const t = i18n.global.t
+  if (!last) return t('flash.none')
+  return t('flash.last', { t: datetime(last.ts), msg: t('flash.result.' + last.result, { n: last.picked, c: last.candidates }) })
+}
+
 export function ago(ts) {
   const s = Math.max(0, Date.now() / 1000 - ts)
   const t = i18n.global.t

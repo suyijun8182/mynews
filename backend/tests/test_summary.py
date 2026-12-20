@@ -29,6 +29,14 @@ def model(*replies):
     return t
 
 
+def brief(*themes, overview=""):
+    return {"overview": overview, "themes": [{"name": n, "insight": i, "items": items} for n, i, items in themes]}
+
+
+def top(*events):
+    return {"top": [{"refs": list(e)} for e in events]}
+
+
 def test_select_fetch_then_write(monkeypatch):
     asked = []
 
@@ -36,24 +44,50 @@ def test_select_fetch_then_write(monkeypatch):
         asked.extend(urls)
         return {"https://n.example/5": "原文：涨幅放缓至5.7%"}
     monkeypatch.setattr(fulltext, "fetch_many", fetch)
-    tr = model({"top": [{"refs": [5, 6]}, {"refs": [2]}], "categories": {"金融": [5, 2]}},
-               {"points": [{"text": "涨幅放缓至5.7%", "refs": [5]}, {"text": "事件B落地", "refs": [2]}], "categories": {"金融": "涨幅放缓"}})
-    points, _, cats, choice = ai.summarize(CFG, arts(), transport=tr)
-    assert asked == [f"https://n.example/{i}" for i in (5, 6, 2)]      # 只抓入选的
+    tr = model(top([5, 6], [2], [9], [10]),
+               brief(("通胀", "两件事都与物价有关。涨了88%。", [{"title": "放缓", "text": "涨幅放缓至5.7%", "refs": [5]}, {"text": "事件I落地", "refs": [9]}]),
+                     ("治理", "只有一件事时不用写。", [{"text": "事件B落地", "refs": [2]}]), overview="通胀放缓是主线。失业率为9.9%。"))
+    points, _, b, choice = ai.summarize(CFG, arts(20), transport=tr)
+    assert asked == [f"https://n.example/{i}" for i in (5, 6, 2, 9, 10)]      # 只抓入选的
     assert "原文：涨幅放缓至5.7%" in tr.seen[1] and "事件L" not in tr.seen[1]
-    assert points == [{"text": "涨幅放缓至5.7%", "refs": [5]}, {"text": "事件B落地", "refs": [2]}]
-    assert cats == {"💰 金融": "涨幅放缓"} and choice == {"💰 金融": [5, 2]}   # 模型漏写表情符号也能对上
+    assert [(p["theme"], p["refs"]) for p in points] == [("通胀", [5]), ("通胀", [9]), ("治理", [2]), ("💰 金融", [10])]   # 漏写的补在最后
+    assert b == {"overview": "通胀放缓是主线。", "themes": [{"name": "通胀", "insight": "两件事都与物价有关。"},
+                                                          {"name": "治理", "insight": ""}, {"name": "💰 金融", "insight": ""}]}
+    assert choice == {"💰 金融": [5, 2, 9, 10]}
 
 
 def test_bad_points_fall_back_to_headline():
-    tr = model({"top": [{"refs": [1]}, {"refs": [2]}, {"refs": [3]}, {"refs": [4]}]},
-               {"points": [{"text": "下跌99%", "refs": [1]},                 # 数字没有依据
-                           {"text": "两件事拼在一起", "refs": [2, 3]},       # 跨事件
-                           {"text": "没有依据", "refs": [77]}],
-                "categories": {"💰 金融": "上涨88%"}})
-    points, _, cats, _ = ai.summarize(CFG, arts(), transport=tr)
-    assert points == [{"text": f"事件{c}", "refs": [i]} for i, c in enumerate("ABCD", 1)]
-    assert cats == {}
+    tr = model(top([1], [2], [3], [4]), brief(("甲", "", [
+        {"text": "下跌99%", "refs": [1]},                 # 数字没有依据
+        {"text": "两件事拼在一起", "refs": [2, 3]},       # 跨事件
+        {"text": "没有依据", "refs": [77]}])))
+    points, *_ = ai.summarize(CFG, arts(20), transport=tr)
+    assert [(p["text"], p["refs"]) for p in points] == [(f"事件{c}", [i]) for i, c in enumerate("ABCD", 1)]
+
+
+def test_every_category_gets_its_share():
+    """模型只选国际新闻时，财经也要有保底名额；总数不超"""
+    news = arts(20, "国际") + [{**a, "id": "f" + a["id"], "title": f"财经第{i}号公告发布"} for i, a in enumerate(arts(20, "金融"))]
+    picked = ai._pick(news, 40)
+    intl = [i for i, a in enumerate(picked, 1) if a["category"] == "国际"]
+    out = ai._balance([[i] for i in intl[:14]], picked)
+    cats = [picked[ev[0] - 1]["category"] for ev in out]
+    assert len(out) == 14 and cats.count("金融") == 4 and [ev[0] for ev in out[:10]] == intl[:10]
+
+
+def test_comments_about_the_material_are_removed():
+    assert ai._keep_grounded("胡塞称袭击电站。资料仅记录了这一说法，未提供更多细节。公开资料显示已接入。", "") == "胡塞称袭击电站。公开资料显示已接入。"
+
+
+def test_brief_is_spaced_and_fits_small_channels():
+    d = {"kind": "noon", "window_end": ts(2026, 10, 29, 12), "total": 2, "sections": [], "highlights": [],
+         "ai_brief": {"overview": "总览。", "themes": [{"name": "主题", "insight": "脉络。"}]},
+         "ai_points": [{"theme": "主题", "title": f"结论{i}", "text": "经过。", "refs": [{"title": "a", "url": "https://x/a"}]} for i in (1, 2)]}
+    body = digest.split(digest.units(d, "html"), None, "html")[0]
+    link = '（<a href="https://x/a">原文</a>）'
+    assert body.endswith(f"<b>【今日总览】</b>\n总览。\n\n<b>【主题】</b>\n脉络。\n\n<b>▪ 结论1</b>\n经过。{link}\n\n<b>▪ 结论2</b>\n经过。{link}")
+    card = digest._card({**d, "ai_brief": {**d["ai_brief"], "overview": "长" * 300}})
+    assert "结论2" in card and len(card.encode()) <= 512
 
 
 def test_number_grounding():
@@ -68,9 +102,9 @@ def test_truncated_json_is_an_error_not_news():
 
 
 def test_unusable_selection_uses_local_order():
-    tr = model("抱歉", {"points": [{"text": "事件A", "refs": [1]}], "categories": {}})
-    points, _, _, choice = ai.summarize(CFG, arts(), transport=tr)
-    assert points == [{"text": "事件A", "refs": [1]}] and choice == {}
+    tr = model("抱歉", brief(("甲", "", [{"text": "事件A", "refs": [1]}])))
+    points, *_ = ai.summarize(CFG, arts(20), transport=tr)
+    assert [p["refs"] for p in points] == [[i] for i in range(1, 15)]
 
 
 def test_choice_reorders_highlights():
@@ -173,16 +207,16 @@ def test_detailed_points_drop_only_unsupported_sentences():
         {"title": "PPI涨幅放缓至5.7%", "text": "11月同比上涨5.7%，低于10月的6.1%。市场预期为9.9%。", "why": "降息概率升至88%。", "refs": [1]},
         {"title": "营收大增40%", "text": "公司营收增长。", "why": "", "refs": [2]}],
         "categories": {"金融": "PPI涨幅放缓至5.7%。股指上涨3.3%。"}})
-    points, _, cats, _ = ai.summarize(CFG, news, transport=tr)
-    assert points == [{"title": "PPI涨幅放缓至5.7%", "text": "11月同比上涨5.7%，低于10月的6.1%。", "refs": [1]},
+    points, _, b, _ = ai.summarize(CFG, news, transport=tr)      # 模型没按主题写：按分类归拢
+    assert [{k: v for k, v in p.items() if k != "theme"} for p in points] == [{"title": "PPI涨幅放缓至5.7%", "text": "11月同比上涨5.7%，低于10月的6.1%。", "refs": [1]},
                       {"title": "某公司发布财报", "text": "公司营收增长。", "refs": [2]}]
-    assert cats == {"金融": "PPI涨幅放缓至5.7%。"}
+    assert b["themes"] == [{"name": "金融", "insight": "PPI涨幅放缓至5.7%。"}]
 
 
 def test_fallback_keeps_the_opening_of_the_report():
     news = [{"title": f"标题{i}", "summary": "第一句。" + "长" * 170 + "。", "category": "c", "url": ""} for i in (1, 2)]
     points, *_ = ai.summarize(CFG, news, transport=model({"points": [{"title": "x", "text": "下跌99%。", "refs": [1]}], "categories": {}}))
-    assert points == [{"title": "标题1", "text": "第一句。", "refs": [1]}]
+    assert points[0] == {"title": "标题1", "text": "第一句。", "refs": [1], "theme": "c"}
 
 
 def test_detailed_points_are_pushed():

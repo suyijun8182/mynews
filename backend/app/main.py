@@ -6,7 +6,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from app import __version__, database, scheduler
+from app import __version__, database, digest, scheduler
 from app.config import get_settings
 from app.routers import auth, issues, settings, setup
 from app.security import ensure_admin, forget_secret, setup_code
@@ -18,6 +18,8 @@ def _on_db_ready():
     """数据库连接成功后（启动时或安装向导保存后）：建管理员、按保存的时间排早晚报、补发停机时错过的"""
     forget_secret()
     ensure_admin()
+    with database.session() as db:
+        digest.upgrade(db)
     scheduler.reschedule()
     scheduler.catch_up_soon()
     print("[startup] 数据库已连接", flush=True)
@@ -27,12 +29,14 @@ def _on_db_ready():
 async def lifespan(app: FastAPI):
     s = get_settings()
     database.add_ready_hook(_on_db_ready)
-    if database.configured_url():
+    scheduler.start(run_jobs=not os.environ.get("MYNEWS_NO_JOBS"), wait_for_db=True)   # 先启动调度器，连库升级后再按设置排期
+    if database.is_configured():
+        _on_db_ready()
+    elif database.configured_url():
         # 放到后台连接，网页可以立刻打开（MySQL 未就绪时会重试约 1 分钟，之后由定时重连接手）
         asyncio.get_running_loop().run_in_executor(None, lambda: database.connect_from_saved(force=True, retries=20))
     else:
         print("[startup] 未配置数据库，请在网页安装向导中填写 MySQL 信息", flush=True)
-    scheduler.start(run_jobs=not os.environ.get("MYNEWS_NO_JOBS"))   # 测试里不跑后台任务
     print(f"[startup] 我的新闻 {__version__} 已启动，Web 端口 {s.http_port}", flush=True)
     print(f"[startup] 首次设置的安装码：{setup_code()}（只有从公网地址打开安装向导时才需要；内网访问不用）", flush=True)
     yield

@@ -2,7 +2,7 @@
 import { AlertTriangle, Search } from '@lucide/vue'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import AiPoints from './AiPoints.vue'
+import AiBrief from './AiBrief.vue'
 import { hm, longDate, span } from '../format.js'
 
 const props = defineProps({ issue: { type: Object, required: true } })
@@ -59,13 +59,10 @@ const filteredSections = computed(() => {
 
     <div v-if="!issue.total" class="empty">{{ t('issue.none') }}</div>
 
-    <section v-if="issue.ai_points && issue.ai_points.length" class="points" :aria-label="t('issue.points')">
-      <h2>{{ t('issue.points') }}</h2>
-      <AiPoints :points="issue.ai_points" />
-    </section>
+    <AiBrief v-if="issue.ai_points && issue.ai_points.length" :points="issue.ai_points" :brief="issue.ai_brief" :flash="issue.kind === 'flash'" />
     <p v-else-if="issue.ai_error" class="ai-err" role="note"><AlertTriangle :size="16" aria-hidden="true" />{{ t('issue.aiFailed', { e: issue.ai_error }) }}</p>
 
-    <section v-if="issue.highlights && issue.highlights.some(s => s.items.length)" class="points" :aria-label="t('local.title')">
+    <section v-if="issue.kind !== 'flash' && !issue.ai_brief && issue.highlights && issue.highlights.some(s => s.items.length)" class="points" :aria-label="t('local.title')">
       <h2>{{ t('local.title') }}</h2>
       <div class="highlight-groups">
         <section v-for="s in issue.highlights" :key="s.category">

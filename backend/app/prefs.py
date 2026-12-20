@@ -1,6 +1,8 @@
 """网页上改的配置：存在 settings 表，每组一个 JSON。敏感字段加密后再存（同 EasySub：Fernet，密钥由 SECRET_KEY 派生）。
 
 - freshrss  FreshRSS 连接：地址、用户名、API 密码、要汇总的分类（空 = 全部）
+- feeds     关闭的内建源和自定义订阅
+- flash     快讯开关、间隔、静默时段、分数门槛
 - schedule  早报 / 午间报 / 晚报：时间、开关、每个分类最多几条
 - ai        AI 摘要：开关、OpenAI 兼容接口地址、API Key、模型
 - site      外部访问地址（「查看全部」链接用）、数据保留天数
@@ -22,6 +24,8 @@ _PREFIX = "enc:"
 EDITIONS = ("morning", "noon", "evening")   # 定时的几期，按一天里的先后
 
 DEFAULTS: dict[str, dict] = {
+    "feeds": {"off": [], "custom": []},
+    "flash": {"on": True, "interval": 30, "quiet_on": True, "quiet_start": "23:00", "quiet_end": "07:00", "min_score": 8},
     "freshrss": {"url": "", "username": "", "api_password": "", "categories": []},
     "schedule": {"morning_on": True, "morning": "08:00", "noon_on": True, "noon": "12:00", "evening_on": True, "evening": "20:00", "per_category": 8},
     "ai": {"enabled": False, "base_url": "https://api.openai.com/v1", "api_key": "", "model": "gpt-4o-mini",

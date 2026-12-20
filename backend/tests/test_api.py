@@ -3,7 +3,7 @@ import time
 
 from fastapi.testclient import TestClient
 
-from app import digest, notify, prefs
+from app import digest, feeds, notify, prefs
 from app.main import app
 from app.models import Article, Setting
 from fake import FakeFreshRSS, item
@@ -108,6 +108,8 @@ def test_issues_and_public_page(db, monkeypatch):
 
 
 def test_push_requires_config(db):
+    prefs.put(db, "feeds", {"off": [f["id"] for f in feeds.BUILTIN]})
+    db.commit()
     with TestClient(app) as c:
         h = login(c)
         r = c.post("/api/issues/push", headers=h, json={"kind": "manual"})
@@ -150,13 +152,13 @@ def test_ai_settings_test_and_issue_summarize(db, monkeypatch):
             lambda cfg, arts, transport=None: (
                 [{"text": "AI 要点", "refs": [1]}],
                 arts,
-                {"科技": "科技分类总结"},
+                {"overview": "总览", "themes": [{"name": "", "insight": ""}]},
                 {},
             ),
         )
         t = c.post("/api/settings/ai/test", headers=h, json=loc.json())
         assert t.status_code == 200
-        assert t.json()["points"][0]["text"] == "AI 要点" and t.json()["categories"] == {"科技": "科技分类总结"}
+        assert t.json()["points"][0]["text"] == "AI 要点" and t.json()["brief"]["overview"] == "总览"
         assert t.json()["articles"] == 0             # 还没有新闻：用示例
         db.add(Article(id="r1", title="真实新闻", category="科技", url="https://x.com/r", crawled=int(time.time()) - 60))
         db.commit()
@@ -175,10 +177,10 @@ def test_ai_settings_test_and_issue_summarize(db, monkeypatch):
         s = c.post(f"/api/issues/{it.id}/summarize", headers=h)
         assert s.status_code == 200
         body = s.json()
-        assert body["ai_points"][0]["text"] == "AI 要点" and body["ai_categories"] == {"科技": "科技分类总结"}
+        assert body["ai_points"][0]["text"] == "AI 要点" and body["ai_brief"]["overview"] == "总览"
         assert c.get("/api/issues", headers=h).json()[0]["has_ai"] is True
         pub = c.get(f"/api/public/issues/{it.id}", params={"t": it.token}).json()
-        assert pub["ai_points"][0]["text"] == "AI 要点" and pub["ai_categories"] == {"科技": "科技分类总结"}
+        assert pub["ai_points"][0]["text"] == "AI 要点" and pub["ai_brief"]["overview"] == "总览"
 
         # 并发立即推送返回 409
         from app import scheduler

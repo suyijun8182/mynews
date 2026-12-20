@@ -2,7 +2,7 @@
 
 # 我的新闻 MyNews
 
-**把 FreshRSS 里订阅的新闻，每天早、中、晚各汇总一次，推送到 Telegram、企业微信、飞书、钉钉、邮件等 14 种渠道。**
+**每半小时抓取新闻，由 AI 选出大事再推送。支持 24 个内建源、自定义订阅和 FreshRSS，可另开早报、午间报和晚报。**
 
 [![License](https://img.shields.io/github/license/suyijun8182/mynews?color=blue)](./LICENSE)
 [![Docker Pulls](https://img.shields.io/docker/pulls/suyijun8182/mynews?logo=docker)](https://hub.docker.com/r/suyijun8182/mynews)
@@ -22,12 +22,13 @@ curl -fsSL https://raw.githubusercontent.com/suyijun8182/mynews/main/install.sh 
 
 | | |
 |---|---|
-| **早报 / 午间报 / 晚报** | 默认 08:00、12:00 和 20:00 各推一期，时间可改、可单独关掉。每期覆盖上一期之后的新闻 |
-| **按分类汇总** | 按 FreshRSS 分类归并相似报道，每类最多精选 8 件事，仅发送代表标题和阅读链接；可以只选部分分类 |
-| **本地精选 + AI 总结** | 默认在本地按来源覆盖、信息量和时效性精选每类最多 8 件事；也支持接入任意 **OpenAI 兼容接口**（OpenAI、DeepSeek、通义千问、Kimi、Ollama 等），自动生成「今日要点」与各分类核心总结，失败自动回退本地精选 |
+| **快讯** | 默认每 30 分钟检查一次，夜间只抓取。需开启 AI，达到门槛才生成一期 |
+| **早报 / 午间报 / 晚报** | 新安装默认关闭，可分别启用。预设时间为 08:00、12:00 和 20:00 |
+| **按分类汇总** | 按新闻源分类归并相似报道，每类最多精选 8 件事，仅发送代表标题和阅读链接；可以只选部分分类 |
+| **本地精选 + AI 总结** | 默认在本地按来源覆盖、信息量和时效性精选每类最多 8 件事；也支持接入任意 **OpenAI 兼容接口**（OpenAI、DeepSeek、通义千问、Kimi、Ollama 等），自动生成「今日总览」并按主题归纳重要新闻，三报和即时推送在 AI 失败时回退本地精选 |
 | **14 种推送渠道** | Telegram、飞书、QQ、Bark、邮件、Pushplus、Server酱、企业微信（群机器人 / 自建应用）、钉钉、Discord、Slack、ntfy、Gotify、Webhook，和 [EasySub](https://github.com/suyijun8182/easysub) 完全一致 |
 | **自动排版与拆分** | Telegram、钉钉、Discord、Slack、企业微信 markdown 里标题是可点击的链接；超过渠道长度上限自动拆成几条并标「（2/3）」 |
-| **不漏不重** | 每篇文章只推一次；按「进入 FreshRSS 的时间」划时间窗口，不怕源的发布时间不准；推送失败自动重试 3 次，网页上可以重推 |
+| **不漏不重** | 每篇文章只推一次；按入库时间划分窗口，跨源相同链接在 48 小时内去重；推送失败自动重试 3 次，网页上可以重推 |
 | **网页版** | 本期报纸式版面、历史期翻看、推送记录；配置外部访问地址后，消息末尾附「查看全部」只读链接 |
 | **只读、加密** | 只用 FreshRSS 的 API 密码读取文章，不改已读状态；API 密码、渠道密钥加密存储 |
 | **两种部署** | Docker（MySQL，首次打开网页时填写连接信息）；Linux 一键安装（SQLite，网页上一键升级） |
@@ -44,7 +45,7 @@ curl -fsSL https://raw.githubusercontent.com/suyijun8182/mynews/main/install.sh 
 
 - 支持 x86_64 和 arm64；以专用账号 `mynews` 作为 systemd 服务运行。
 - 数据库用内置的 **SQLite**（`/opt/mynews/data/mynews.db`），不用装 MySQL。
-- 装好后打开 `http://<服务器IP>:8844`，按安装向导：设置管理员 → 连接 FreshRSS → 选推送渠道。
+- 装好后打开 `http://<服务器IP>:8844`，按安装向导：设置管理员 → 连接 FreshRSS（可跳过）→ 选推送渠道。
 - 以后在网页 **设置 → 系统 → 版本** 里一键升级（下载后校验 SHA256，只重启服务，不重启系统），或者再执行一遍安装命令。
 - 自定义配置写在 `/etc/mynews.env`，重装不会覆盖。
 
@@ -57,7 +58,7 @@ curl -fsSLO https://raw.githubusercontent.com/suyijun8182/mynews/main/docker-com
 docker compose up -d
 ```
 
-打开 `http://<本机IP>:8844`，安装向导依次是：**填写 MySQL → 设置管理员 → 连接 FreshRSS → 选推送渠道**（最后一步可以跳过）。
+打开 `http://<本机IP>:8844`，安装向导依次是：**填写 MySQL → 设置管理员 → 连接 FreshRSS（可跳过）→ 选推送渠道**（最后一步可以跳过）。
 
 **还没有 MySQL：** 用自带 MySQL 的版本，在同目录建一个 `.env` 写两个密码：
 
@@ -84,7 +85,19 @@ FLUSH PRIVILEGES;
 - MySQL 和本服务在同一台机器时，安装向导里的地址请填**局域网 IP**，不要填 `127.0.0.1`（容器里的 127.0.0.1 是容器自己）。
 - 连接信息保存在 `./data/db_config.json`。要换数据库：删掉这个文件后重启容器，重新走向导。
 
-## 连接 FreshRSS
+## 新闻源与快讯
+
+1. 在 **设置 → 新闻源** 按国际大事、国内大事、财经、科技选择内建源，或添加最多 50 个自定义 RSS / Atom 源。默认开启全部内建源。点「测试全部」会实际抓取所有列出的源，只显示篇数或错误，不入库。FreshRSS 可单独连接，其分类勾选仅作用于 FreshRSS。
+2. 在 **设置 → AI 总结** 配置并开启模型，在 **推送渠道** 启用接收渠道。未开启 AI 时快讯只抓取，未配置渠道时仍会保存达标的一期供网页阅读。想不用 AI 定时收报，可在 **推送时间** 开启三报。
+3. 在 **设置 → 快讯** 选择 15、30、60 或 120 分钟的检查间隔，选择 9 分（只推特大）、8 分（默认）或 7 分（较多）。默认 23:00 至次日 07:00 只抓取，07:00 一起判断。起止时间相同则不静默。**立即检查一次会忽略静默时段，用已保存的设置实际推送**。关闭定时快讯后，三报、预览和手动推送仍会抓取。
+
+每轮只判断近 12 小时入库、未推送且尚未判断的文章。首次抓取按发布时间入库，缺少日期的按 24 小时前算。快讯会排除近 24 小时已推的重复事件，通常最多 5 条，最早候选积压超过 3 小时时最多 10 条。没有达标事件就不出报，AI 失败留到下轮重试。首页和设置页可查看本次启动后的最近检查结果。
+
+三报全关时，快讯网页收录近 24 小时全部未推文章。开启任意一报后，快讯只收录入选事件引用的报道，其余留给三报。升级时，已开启 AI 的用户会一次性关闭三报并保留原时间，已配置 FreshRSS 且未开 AI 的用户保留原安排。以后手动开启的三报不会被再次关闭。
+
+自定义源首跳支持内网、Docker 主机名和非标准端口，请只填写可信地址。后续跳转和新闻原文仍按公网地址检查。
+
+## 连接 FreshRSS（可选）
 
 本项目通过 FreshRSS 自带的 **Google Reader 兼容 API** 读取文章，用的是单独的 **API 密码**，不是你的登录密码：
 
@@ -96,12 +109,12 @@ FLUSH PRIVILEGES;
 
 ## 早报、午间报和晚报
 
-| | 默认时间 | 覆盖的文章（按进入 FreshRSS 的时间） |
+| | 默认时间 | 覆盖的文章（三报全开时，按入库时间） |
 |---|---|---|
 | 早报 | 08:00 | 前一天 20:00 ～ 当天 08:00 |
 | 午间报 | 12:00 | 当天 08:00 ～ 12:00 |
 | 晚报 | 20:00 | 当天 12:00 ～ 20:00 |
-| 立即推送 | 点按钮时 | 上一期之后到现在（最多 24 小时） |
+| 立即推送 | 点按钮时 | 上一期非快讯之后到现在（最多 24 小时） |
 
 - 只开一个时，它覆盖过去 24 小时。时区由 `TZ` 决定（默认 `Asia/Shanghai`）。
 - 服务在推送时间停了，1 小时内恢复会补发；同一期不会推两遍。
@@ -134,12 +147,12 @@ FLUSH PRIVILEGES;
 | 飞书、QQ、Bark、ntfy、Gotify、Pushplus、Server酱 | 纯文本 | 按各自上限 |
 | 邮件、Webhook | 纯文本 | 不拆分 |
 
-## 本地分类精选与 AI 总结
+## 三报和即时推送的本地精选与 AI 总结
 
 每类最多 8 件事，只发送清理后的代表标题与阅读链接。网页版上方展示同一份精选，下方保留全部报道及原有摘要。
 
 - **本地分类精选（默认）**：同链接、同标题或高度相似的标题归为同一事件；综合来源覆盖、标题信息量和时效性排序，降低广告和重复转载的优先级；网页保留所选分类窗口内全部报道。
-- **OpenAI 兼容 AI 总结（可选）**：在 **设置 → AI 总结** 开启并配置任意 OpenAI 兼容接口（OpenAI、DeepSeek、通义千问、Kimi、本地 Ollama 等）后，模型先从去重后的清单里选出最重要的新闻，本服务再打开这些新闻的原网站读取正文，交给模型写出最多 8 条「今日要点」（附原文链接）及各分类总结。每条要点包括一句话结论、详情（经过、数字、背景）和影响；数字会和依据核对，对不上的句子会删掉，整条都站不住就改用报道原标题和开头几句；网站抓不到时使用订阅源自带的摘要。抓取原文可以关闭，并支持自定义补充提示词和对历史期手动重新总结。调用失败时自动回退本地分类精选，不影响推送。
+- **OpenAI 兼容 AI 总结（可选）**：在 **设置 → AI 总结** 开启并配置任意 OpenAI 兼容接口（OpenAI、DeepSeek、通义千问、Kimi、本地 Ollama 等）后，模型先从去重后的清单里选出最重要的新闻，本服务再打开这些新闻的原网站读取正文，交给模型写出「今日总览」，并把重要新闻（最多 14 件，每个分类都有保底名额）归纳成几个主题，逐件说明经过、数字与影响，附原文链接。数字会和依据核对，对不上的句子会删掉，整条都站不住就改用报道原标题和开头几句；网站抓不到时使用订阅源自带的摘要。抓取原文可以关闭，并支持自定义补充提示词和对历史期手动重新总结。调用失败时自动回退本地分类精选，不影响推送。
 
 ## 「查看全部」链接
 
@@ -147,7 +160,7 @@ FLUSH PRIVILEGES;
 
 ## 环境变量
 
-FreshRSS、早晚报和渠道都在网页上配置。环境变量只有这些（完整说明见 [.env.example](./.env.example)）：
+新闻源、快讯、三报和渠道都在网页上配置。环境变量只有这些（完整说明见 [.env.example](./.env.example)）：
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
@@ -197,15 +210,16 @@ cd frontend && npm ci && npm run dev
 
 ## English
 
-**MyNews collects the articles from your FreshRSS subscriptions every morning, noon and evening and pushes a digest to 14 channels: Telegram, WeCom, Feishu, DingTalk, email and more.**
+**MyNews checks 24 built-in feeds, custom RSS or Atom feeds and optional FreshRSS subscriptions every 30 minutes. AI sends alerts only for major stories.**
 
 ### Features
 
-- **Morning, midday and evening issues** at 08:00, 12:00 and 20:00 by default (editable, each can be turned off). Each issue covers everything since the previous one.
+- **News flash** requires AI summary. Choose a 15, 30, 60 or 120 minute interval and a score threshold of 7, 8 or 9 (default 8). From 23:00 to 07:00, collection continues and review waits until morning. Check now bypasses quiet hours and sends real alerts.
+- **Morning, midday and evening issues** are off on new installs. Enable them individually under Schedule. With any issue enabled, only cited articles go into the flash. Otherwise the web edition includes all unsent articles from the last 24 hours.
 - **Local category highlights**: similar reports are grouped into up to 8 events per category. Pushes contain representative headlines and links; all reports remain available on the web.
 - **Local highlights + optional AI summary**: events are ranked locally by publisher coverage, headline information and freshness; optionally connect any **OpenAI-compatible API** (OpenAI, DeepSeek, Qwen, Kimi, local Ollama, etc.) in **Settings → AI summary** to generate "Top stories" and per-category summaries, with automatic fallback to local highlights on error.
 - **14 channels**, the same as [EasySub](https://github.com/suyijun8182/easysub). Titles are clickable links on Telegram, DingTalk, Discord, Slack and WeCom markdown. Long digests are split automatically.
-- **Each article is sent once.** Windows are based on when articles entered FreshRSS. Failed sends are retried 3 times and can be re-sent from the web UI.
+- **Each article is sent once.** Windows use ingestion time. Failed sends are retried 3 times and can be re-sent from the web UI.
 - **Web UI**: a newspaper-style page for the latest issue, browsing past issues, and delivery history. With a public URL set, messages end with a read-only "See all" link.
 - **Read-only and encrypted.** MyNews uses the FreshRSS API password and never changes read state. Secrets are encrypted at rest.
 - **Two deployments**: Docker with MySQL (entered in the setup wizard), or a one-line Linux install with SQLite and in-app updates.
@@ -220,12 +234,14 @@ curl -fsSL https://raw.githubusercontent.com/suyijun8182/mynews/main/install.sh 
 curl -fsSLO https://raw.githubusercontent.com/suyijun8182/mynews/main/docker-compose.yml && docker compose up -d
 ```
 
-Open `http://<host>:8844` and follow the wizard: database (Docker only), then admin, then FreshRSS, then channels.
-In FreshRSS, enable **Settings → Authentication → Allow API access** and set an API password under **Settings → Profile → API management**.
+Open `http://<host>:8844` and follow the wizard: database (Docker only), then admin, then optional FreshRSS, then channels. Enable AI summary for alerts or Schedule for regular digests.
+If using FreshRSS, enable **Settings → Authentication → Allow API access** and set an API password under **Settings → Profile → API management**.
 
 If you don't have MySQL yet, use `docker-compose.with-mysql.yml` with `MYSQL_PASSWORD` and `MYSQL_ROOT_PASSWORD` in a `.env` file.
 
 ### Upgrade
+
+On first upgrade, AI users retain their issue times with all three digests switched off. Existing FreshRSS users without AI keep their schedules.
 
 - **Docker**: `docker compose pull && docker compose up -d`.
 - **Linux**: **Settings → System → Version → Update**, or run the install command again.

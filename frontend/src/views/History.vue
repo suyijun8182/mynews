@@ -9,7 +9,7 @@
         <tbody>
           <tr v-for="r in rows" :key="r.id">
             <td>
-              <router-link :to="{ name: 'issue', params: { id: r.id } }" class="kind">{{ md(r.window_end) }} {{ t('kind.' + r.kind) }}</router-link>
+              <router-link :to="{ name: 'issue', params: { id: r.id } }" class="kind">{{ r.kind === 'flash' ? datetime(r.window_end) : md(r.window_end) }} {{ t('kind.' + r.kind) }}</router-link>
               <span v-if="r.has_ai" class="ai-tag" :title="t('history.aiTag')"><Bot :size="13" aria-hidden="true" />AI</span>
             </td>
             <td class="num muted">{{ span(r.window_start, r.window_end) }}</td>
@@ -39,7 +39,7 @@ import { Bot, Check, RotateCw, X } from '@lucide/vue'
 import { onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import http from '../api.js'
-import { md, span } from '../format.js'
+import { datetime, md, span } from '../format.js'
 
 const { t } = useI18n()
 const rows = ref([])

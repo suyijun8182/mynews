@@ -1,7 +1,7 @@
 from unittest.mock import MagicMock
 
 import pytest
-from sqlalchemy import inspect
+from sqlalchemy import create_engine, inspect
 from sqlalchemy.dialects import mysql, sqlite
 
 from app import database
@@ -41,3 +41,28 @@ def test_upgrade_existing_issue_content(db, monkeypatch, existing_type):
     else:
         conn.exec_driver_sql.assert_called_once_with(
             "ALTER TABLE `issues` MODIFY COLUMN `content` LONGTEXT NULL")
+
+
+def test_checked_upgrade_sqlite(monkeypatch):
+    engine = create_engine("sqlite://")
+    monkeypatch.setattr(database, "engine", engine)
+    with engine.begin() as conn:
+        conn.exec_driver_sql("CREATE TABLE articles (id VARCHAR(64) PRIMARY KEY, title TEXT, crawled BIGINT, first_issue INTEGER)")
+        conn.exec_driver_sql("INSERT INTO articles (id, title, crawled) VALUES ('old', '旧文章', 1)")
+    database.add_missing_columns()
+    database.add_missing_columns()
+    with engine.connect() as conn:
+        assert conn.exec_driver_sql("SELECT title, checked FROM articles").one() == ("旧文章", None)
+
+
+def test_checked_upgrade_mysql(db, monkeypatch):
+    inspector = inspect(database.engine)
+    columns = inspector.get_columns
+    monkeypatch.setattr(inspector, "get_columns", lambda table: [c for c in columns(table) if c["name"] != "checked"])
+    monkeypatch.setattr(database, "inspect", lambda engine: inspector)
+    engine = MagicMock()
+    engine.dialect = mysql.dialect()
+    monkeypatch.setattr(database, "engine", engine)
+    database.add_missing_columns()
+    conn = engine.begin.return_value.__enter__.return_value
+    conn.exec_driver_sql.assert_any_call("ALTER TABLE `articles` ADD COLUMN `checked` BIGINT NULL")

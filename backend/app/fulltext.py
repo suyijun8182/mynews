@@ -19,7 +19,7 @@ TIMEOUT = 10.0
 TOTAL_TIMEOUT = 20.0          # 单篇总耗时上限，防止对方一点一点地慢慢发
 MAX_BYTES = 3_000_000
 MAX_REDIRECTS = 4
-WORKERS = 4
+WORKERS = 6
 MIN_CHARS = 80                # 比这还短的多半是占位页或验证页
 _SKIP = {"script", "style", "noscript", "nav", "footer", "header", "aside", "form", "button", "select", "svg", "iframe", "template"}
 _VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
@@ -34,7 +34,7 @@ class FetchError(RuntimeError):
     pass
 
 
-def _public_ip(host: str, port: int) -> str:
+def _public_ip(host: str, port: int, allow_private: bool = False) -> str:
     """解析域名并返回要连接的 IP（优先 IPv4）；不是公网地址就拒绝"""
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
@@ -43,12 +43,19 @@ def _public_ip(host: str, port: int) -> str:
     ips = [str(i[4][0]).split("%", 1)[0] for i in infos]
     ip = next((x for x in ips if ":" not in x), ips[0] if ips else "")
     addr = ipaddress.ip_address(ip) if ip else None
-    if addr is None or addr.is_multicast or not (addr.is_global or addr in _FAKE_IP):
+    if addr is None or addr.is_multicast or not (allow_private or addr.is_global or addr in _FAKE_IP):
         raise FetchError("不是公网地址")
     return ip
 
 
-def _decode(raw: bytes, content_type: str) -> str:
+def _decode(raw: bytes, content_type: str, xml: bool = False) -> str:
+    if xml and not re.search(r"charset\s*=", content_type, re.I):
+        if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+            return raw.decode("utf-16")
+        m = re.search(rb"""<\?xml[^>]*encoding\s*=\s*['"]([\w.-]+)""", raw[:512], re.I)
+        content_type = "charset=" + (m.group(1).decode("ascii") if m else "utf-8")
+    elif xml:
+        content_type = re.sub(r"charset\s*=\s*", "charset=", content_type, flags=re.I)
     m = re.search(r"charset=[\"']?([\w-]+)", content_type, re.I)
     name = m.group(1) if m else ""
     if not name:
@@ -62,16 +69,19 @@ def _decode(raw: bytes, content_type: str) -> str:
         return raw.decode("utf-8", "replace")
 
 
-def download(client: httpx.Client, url: str) -> str:
+def download(client: httpx.Client, url: str, *, xml: bool = False, custom: bool = False) -> str:
     deadline = time.monotonic() + TOTAL_TIMEOUT
-    for _ in range(MAX_REDIRECTS + 1):
+    for hop in range(MAX_REDIRECTS + 1):
+        if xml and time.monotonic() > deadline:
+            raise FetchError("读取超时")
         try:
             u = httpx.URL(url)
         except httpx.InvalidURL as e:
             raise FetchError("链接格式不对") from e
-        if u.scheme not in ("http", "https") or not u.host or u.port not in (None, 80, 443):
+        local = xml and custom and hop == 0   # 只信任管理员填写的首跳地址
+        if u.scheme not in ("http", "https") or not u.host or (not local and u.port not in (None, 80, 443)):
             raise FetchError("不支持的链接")
-        ip = _public_ip(u.host, u.port or (443 if u.scheme == "https" else 80))
+        ip = _public_ip(u.host, u.port or (443 if u.scheme == "https" else 80), local)
         host = u.netloc.decode("ascii")
         # 连接检查过的 IP，证书仍按原域名校验
         with client.stream("GET", u.copy_with(host=ip), headers={"Host": host},
@@ -82,7 +92,9 @@ def download(client: httpx.Client, url: str) -> str:
             if r.status_code != 200:
                 raise FetchError(f"HTTP {r.status_code}")
             ctype = r.headers.get("content-type") or ""
-            if ctype and "html" not in ctype.lower():
+            if xml and ctype and not any(t in ctype.lower() for t in ("xml", "html", "text/plain", "octet-stream")):
+                raise FetchError("不是 XML 订阅源")
+            if not xml and ctype and "html" not in ctype.lower():
                 raise FetchError("不是网页")
             raw = b""
             for chunk in r.iter_bytes():
@@ -91,7 +103,7 @@ def download(client: httpx.Client, url: str) -> str:
                     raise FetchError("网页过大")
                 if time.monotonic() > deadline:
                     raise FetchError("读取超时")
-            return _decode(raw, ctype)
+            return _decode(raw, ctype, xml)
     raise FetchError("跳转次数过多")
 
 

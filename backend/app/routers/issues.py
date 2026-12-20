@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app import ai, digest, freshrss, notify, prefs, scheduler
+from app import ai, digest, flash, freshrss, notify, prefs, scheduler
 from app.database import get_db
 from app.models import Delivery, Issue
 from app.security import current_user
@@ -29,9 +29,8 @@ def _summary(it: Issue) -> dict:
 @router.get("/overview", dependencies=auth)
 def overview(db: Session = Depends(get_db)):
     """首页报头用：配置是否齐全、下次推送时间、最近一期"""
-    fr = prefs.get("freshrss")
     last = db.scalar(select(Issue).order_by(Issue.id.desc()).limit(1))
-    return {"freshrss": bool(fr["url"] and fr["username"] and fr["api_password"]),
+    return {"freshrss": digest.has_fresh(), "sources": digest.has_source(), "flash": {**prefs.get("flash"), "last": flash.last},
             "channels": notify.enabled_types(), "ai": bool(prefs.get("ai").get("enabled")),
             "next": scheduler.next_runs(), "last": _summary(last) if last else None}
 
@@ -65,16 +64,24 @@ class KindIn(BaseModel):
     kind: str = Field("manual", pattern="^(morning|noon|evening|manual)$")
 
 
-def _need_freshrss():
-    fr = prefs.get("freshrss")
-    if not (fr["url"] and fr["username"] and fr["api_password"]):
-        raise HTTPException(400, "还没有连接 FreshRSS：请先到 设置 → FreshRSS 填写")
+def _need_source():
+    if not digest.has_source():
+        raise HTTPException(400, "请先在设置中启用新闻源或连接 FreshRSS")
+
+
+@router.post("/flash/run", dependencies=auth)
+def run_flash():
+    _need_source()
+    try:
+        return scheduler.run_flash(force=True)
+    except scheduler.Busy as e:
+        raise HTTPException(409, str(e))
 
 
 @router.post("/issues/preview", dependencies=auth)
 def preview(req: KindIn, db: Session = Depends(get_db)):
     """按现在的数据生成一期看看（不存、不推、不标记已推过）"""
-    _need_freshrss()
+    _need_source()
     try:
         return digest.preview(db, req.kind)
     except freshrss.FreshRSSError as e:
@@ -84,7 +91,7 @@ def preview(req: KindIn, db: Session = Depends(get_db)):
 @router.post("/issues/push", dependencies=auth)
 def push_now(req: KindIn):
     """立即生成并推送一期（默认「即时推送」：上一期之后的新文章）"""
-    _need_freshrss()
+    _need_source()
     if not notify.enabled_types():
         raise HTTPException(400, "还没有启用任何推送渠道：请先到 设置 → 推送渠道 配置")
     try:
@@ -163,5 +170,5 @@ def public_issue(issue_id: int, t: str = Query(..., min_length=8, max_length=64)
     if d["ai_error"]:   # 详情可能带供应商的原始报错，只给登录的管理员看
         d["ai_error"] = "AI 服务暂时不可用"
     return {k: d[k] for k in ("id", "kind", "window_start", "window_end", "created", "total", "sections",
-                              "highlights", "ai_points", "ai_categories", "ai_error")}
+                              "highlights", "ai_points", "ai_brief", "ai_categories", "ai_error")}
 

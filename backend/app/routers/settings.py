@@ -1,12 +1,14 @@
 """设置页：FreshRSS、早晚报、AI 摘要、站点、推送渠道、版本更新。全部要登录。"""
 import re
 import time
+from typing import Literal
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from app import __version__, ai, digest, freshrss, notify, prefs, scheduler
+from app import __version__, ai, digest, feeds, flash, freshrss, notify, prefs, scheduler
 from app.database import get_db
 from app.security import current_user
 
@@ -67,6 +69,82 @@ def put_fresh(req: FreshIn, db: Session = Depends(get_db)):
                                     "categories": [c for c in req.categories if c][:500]})
     db.commit()
     return prefs.masked("freshrss", v)
+
+
+# ---------------- 新闻源与快讯 ----------------
+class CustomFeed(BaseModel):
+    name: str = Field(max_length=255)
+    url: str = Field(max_length=1000)
+    category: str = Field(max_length=255)
+
+
+class FeedsIn(BaseModel):
+    off: list[str] = Field(default_factory=list)
+    custom: list[CustomFeed] = Field(default_factory=list, max_length=50)
+
+
+def _feeds_cfg(req):
+    names = {f["name"].casefold() for f in feeds.BUILTIN}
+    custom = []
+    for f in req.custom:
+        name, url, category = f.name.strip(), f.url.strip(), f.category.strip()
+        if not name or not category:
+            raise HTTPException(400, "请填写新闻源名称和分类")
+        if name.casefold() in names:
+            raise HTTPException(400, "新闻源名称重复")
+        names.add(name.casefold())
+        try:
+            u = httpx.URL(url)
+            if u.scheme not in ("http", "https") or not u.host or re.search(r"\s", url) or (u.port is not None and not 1 <= u.port <= 65535):
+                raise ValueError
+        except (ValueError, httpx.InvalidURL):
+            raise HTTPException(400, "请填写有效的 HTTP 或 HTTPS 订阅地址")
+        custom.append({"name": name, "url": url, "category": category})
+    return {"off": [f["id"] for f in feeds.BUILTIN if f["id"] in req.off], "custom": custom}
+
+
+@router.get("/settings/feeds")
+def get_feeds():
+    cfg = prefs.get("feeds")
+    builtin = [{**f, "on": f["id"] not in cfg["off"]} for f in feeds.BUILTIN]
+    return {**cfg, "builtin": builtin, "status": feeds.STATUS.copy()}
+
+
+@router.put("/settings/feeds")
+def put_feeds(req: FeedsIn, db: Session = Depends(get_db)):
+    prefs.put(db, "feeds", _feeds_cfg(req))
+    db.commit()
+    return get_feeds()
+
+
+@router.post("/settings/feeds/test")
+def test_feeds(req: FeedsIn | None = None):
+    cfg = _feeds_cfg(req) if req else prefs.get("feeds")
+    feeds.fetch(int(time.time()), {**cfg, "off": []})
+    return feeds.STATUS.copy()
+
+
+class FlashIn(BaseModel):
+    on: bool = True
+    interval: Literal[15, 30, 60, 120] = 30
+    quiet_on: bool = True
+    quiet_start: str = Field("23:00", pattern=HM)
+    quiet_end: str = Field("07:00", pattern=HM)
+    min_score: Literal[7, 8, 9] = 8
+
+
+@router.get("/settings/flash")
+def get_flash():
+    return {**prefs.get("flash"), "next": scheduler.next_runs().get("flash"), "last": flash.last,
+            "ai": prefs.get("ai")["enabled"]}
+
+
+@router.put("/settings/flash")
+def put_flash(req: FlashIn, db: Session = Depends(get_db)):
+    prefs.put(db, "flash", req.model_dump())
+    db.commit()
+    scheduler.reschedule()
+    return get_flash()
 
 
 # ---------------- 早晚报 ----------------
@@ -168,10 +246,10 @@ def test_ai(req: AIIn, db: Session = Depends(get_db)):
     ]
     real = digest._ai_articles(digest.recent(db), int(time.time()))
     try:
-        points, picked, categories, _ = ai.summarize(_ai_cfg(req), real or sample)
+        points, picked, brief, _ = ai.summarize(_ai_cfg(req), real or sample)
     except ai.AIError as e:
         raise HTTPException(400, str(e))
-    return {"ok": True, "points": digest._format_ai_points(points, picked), "categories": categories, "articles": len(real)}
+    return {"ok": True, "points": digest._format_ai_points(points, picked), "brief": brief or None, "articles": len(real)}
 
 
 # ---------------- 站点 ----------------

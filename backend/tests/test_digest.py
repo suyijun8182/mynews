@@ -227,19 +227,19 @@ def test_ai_summary_points_categories_and_render(db):
     assert len(data["ai_points"]) == 2
     assert data["ai_points"][0]["text"] == "要点一：重要进展"
     assert len(data["ai_points"][1]["refs"]) == 1   # 越界编号 99 被过滤
-    assert data["ai_categories"] == {"科技": "科技领域迎来多项进展。"}
+    assert data["ai_brief"] == {"overview": "今天科技领域进展集中。", "themes": [{"name": "科研突破", "insight": "两件事都指向研发提速。"}]}
     assert data["ai_error"] is None
 
     saved = digest.save(db, data)
     db.commit()
     recovered = digest.issue_dict(saved)
     assert recovered["ai_points"] == data["ai_points"]
-    assert recovered["ai_categories"] == {"科技": "科技领域迎来多项进展。"}
+    assert recovered["ai_brief"] == data["ai_brief"]
 
     for fmt in ("text", "html", "md", "slack"):
         rendered = "\n".join(text for _, text in digest.units(recovered, fmt))
-        assert "今日要点" in rendered and "要点一：重要进展" in rendered
-        assert "总结：科技领域迎来多项进展。" in rendered
+        assert "今日总览" in rendered and "【科研突破】" in rendered and "两件事都指向研发提速。" in rendered
+        assert rendered.count("要点一：重要进展") == 1 and "科学考察队完成南极科考任务" not in rendered     # 不再另列标题清单
 
 
 def test_ai_failure_falls_back_to_local_highlights(db):
@@ -252,7 +252,7 @@ def test_ai_failure_falls_back_to_local_highlights(db):
     digest.sync(db, ts(2026, 10, 29, 0), fake.client())
     data = digest.build(db, "manual", ts(2026, 10, 29, 0), ts(2026, 10, 29, 12), ai_transport=transport)
     assert transport.seen["url"] == "https://api.openai.com/v1/chat/completions"
-    assert data["ai_points"] is None and data["ai_categories"] is None
+    assert data["ai_points"] is None and data["ai_brief"] is None
     assert "429" in data["ai_error"] and "quota exceeded" in data["ai_error"]
     assert data["highlights"][0]["items"][0]["title"] == "科学考察队完成南极科考任务"
     rendered = "\n".join(text for _, text in digest.units(data, "text"))
@@ -275,7 +275,7 @@ def test_ai_local_ollama_without_key_and_resummarize(db):
     updated = digest.summarize_issue(db, it, ai_transport=transport)
     assert transport.seen["auth"] is None
     assert updated["ai_points"][0]["text"] == "要点一：重要进展"
-    assert updated["ai_categories"] == {"科技": "科技领域迎来多项进展。"}
+    assert updated["ai_brief"]["themes"][0]["name"] == "科研突破"
     assert ai.is_local_url("http://127.0.0.1:11434/v1") and not ai.is_local_url("https://api.openai.com/v1")
 
 
@@ -378,7 +378,7 @@ def test_ai_reasoning_temp_retry_and_models(monkeypatch):
     # 2. 不支持 temperature 的自定义模型会自动去掉 temperature 重试一次
     pts, _, _, _ = ai.summarize({"base_url": "https://api.openai.com/v1", "api_key": "sk-1", "model": "custom"},
                              [{"title": "A", "category": "科技", "url": ""}], transport=tr)
-    assert pts == [{"text": "ok", "refs": [1]}] and "temperature" in calls[0] and "temperature" not in calls[1]
+    assert pts == [{"text": "ok", "refs": [1], "theme": "科技"}] and "temperature" in calls[0] and "temperature" not in calls[1]
     # 3. 已知推理模型默认不传 temperature
     calls.clear()
     ai.summarize({"base_url": "https://api.openai.com/v1", "api_key": "sk-1", "model": "o3-mini"},
@@ -389,7 +389,7 @@ def test_ai_reasoning_temp_retry_and_models(monkeypatch):
     calls.append({"dummy": True})   # 让下次请求是 len(calls)==2 触发一次 503，第三次成功
     pts, _, _, _ = ai.summarize({"base_url": "https://api.openai.com/v1", "api_key": "sk-1", "model": "flaky"},
                              [{"title": "A", "category": "科技", "url": ""}], transport=tr)
-    assert pts == [{"text": "ok", "refs": [1]}]
+    assert pts == [{"text": "ok", "refs": [1], "theme": "科技"}]
 
 
 def test_ai_articles_are_deduplicated():
