@@ -35,7 +35,7 @@ curl -fsSL https://raw.githubusercontent.com/suyijun8182/mynews/main/install.sh 
 
 ## 功能
 
-- 快讯：每 30 分钟抓取，AI 判断有大事才推（需开启 AI），夜间 23:00～07:00 不打扰；间隔、门槛、时段可改
+- 新闻播报：每 30 分钟抓取，AI 写成分节播报，事实附来源、解读单独标注，可接续前几期主线（需开启 AI）；夜间 23:00～07:00 不打扰
 - 早报 08:00 / 午间报 12:00 / 晚报 20:00（新安装默认关闭，可分别开启），每篇只推一次
 - 三报按分类归并相似报道，每类最多 8 件事，只发送代表标题与链接，网页保留全部新闻
 - 本地精选：综合来源覆盖、信息量和时效性排序，不调用 AI
@@ -61,6 +61,7 @@ docker compose pull && docker compose up -d
 
 ## What's new
 
+- **0.1.8**: 快讯改为新闻播报：分节事实附来源、AI 解读、接续前几期主线、「与你相关」；新增新浪财经 7×24。News broadcast with sourced facts, labeled analysis and running story lines; adds Sina Finance 7x24.
 - **0.1.7**: 每 30 分钟抓取、有大事才推的 AI 快讯；24 个内建国际与国内新闻源；AI 总结改为今日总览 + 主题归纳。AI news flash every 30 minutes, 24 built-in feeds, themed summaries.
 - **0.1.2**: 本地归并与精选，每类最多 8 件事，只发标题和链接；网页保留全部报道，不调用 AI。Local highlights: up to 8 events per category, headlines and links only, no AI calls.
 

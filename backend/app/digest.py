@@ -20,7 +20,7 @@ from app import ai, feeds, freshrss, highlights, notify, prefs
 from app.config import get_settings
 from app.models import Article, Delivery, Issue, Setting
 
-KIND_NAME = {"morning": "早报", "noon": "午间报", "evening": "晚报", "manual": "即时推送", "flash": "快讯"}
+KIND_NAME = {"morning": "早报", "noon": "午间报", "evening": "晚报", "manual": "即时推送", "flash": "播报"}
 WEEKDAY = "一二三四五六日"
 UNCATEGORIZED = "未分类"
 MANUAL_MAX = 86400
@@ -130,17 +130,23 @@ def _store(db, items, now):
 
 
 def gather(db, since, client=None, strict=True, now=None):
+    def failed(name, error):
+        # 只记录本轮失败，避免网址查询参数和换行进入日志。
+        name = " ".join(name.partition("?")[0].split())
+        reason = " ".join(str(error).partition("?")[0].split())[:120]
+        print(f"[feeds] {name} 失败：{reason}", flush=True)
+
     now = int(now if now is not None else time.time())
     if client is not None or has_fresh():
         try:
             sync(db, since, client, now)
         except freshrss.FreshRSSError as e:
+            failed("FreshRSS", e)
             if strict:
                 raise
-            print(f"[flash] FreshRSS 同步失败：{str(e).split('?')[0][:120]}", flush=True)
-    items = feeds.fetch(now)
+    known = set(db.scalars(select(Article.source).where(Article.id.like("rss:%")).distinct()))
+    items = feeds.fetch(now, known=known, on_error=failed)
     if items:
-        known = set(db.scalars(select(Article.source).where(Article.id.like("rss:%")).distinct()))
         for x in items:
             if x["source"] not in known:
                 x["crawled"] = x["published"] if x["published"] is not None else now - 86400
@@ -235,8 +241,9 @@ def build(db, kind: str, start: int, end: int, ai_transport=None) -> dict:
 def save(db, data: dict) -> Issue:
     """存成一期，并把这些文章标记为已推过"""
     payload = {"sections": data["sections"], "highlights": data.get("highlights")}
-    if data.get("ai_brief"):
-        payload["ai_brief"] = data["ai_brief"]
+    for key in ("ai_brief", "broadcast"):
+        if data.get(key):
+            payload[key] = data[key]
     it = Issue(kind=data["kind"], window_start=data["window_start"], window_end=data["window_end"],
                created=int(time.time()), total=data["total"],
                content=json.dumps(payload, ensure_ascii=False),
@@ -253,10 +260,14 @@ def save(db, data: dict) -> Issue:
 def issue_dict(it: Issue, with_token: bool = False) -> dict:
     content = json.loads(it.content or "{}")
     sections = content.get("sections") or []
+    broadcast = content.get("broadcast")
+    if broadcast:
+        broadcast.pop("threads", None)     # 主线只供下期接续
     out = {"id": it.id, "kind": it.kind, "window_start": it.window_start, "window_end": it.window_end,
            "created": it.created, "total": it.total, "sections": sections,
            "highlights": content.get("highlights") if content.get("highlights") is not None else highlights.select(sections, it.window_end),
            "ai_points": json.loads(it.ai_points) if it.ai_points else None,
+           "broadcast": None if content.get("ai_brief") else broadcast,
            "ai_brief": content.get("ai_brief") or None,              # 总览和主题；0.1.6 及以前的期没有
            "ai_categories": content.get("ai_categories") or None,    # 只有旧的期才有
            "ai_error": it.ai_error, "status": it.status, "has_previous": bool(content.get("previous"))}
@@ -311,6 +322,10 @@ def summarize_issue(db, it: Issue, ai_transport=None) -> dict:
 # ---------------- 排版与拆分 ----------------
 def headline(d: dict) -> str:
     when = datetime.fromtimestamp(d["window_end"], _tz())
+    if d.get("broadcast"):
+        hours = (d["broadcast"].get("gap") or 0) // 3600
+        gap = f"（距上一期 {hours} 小时）" if hours else ""
+        return f"新闻播报 · {when.month}月{when.day}日 周{WEEKDAY[when.weekday()]} {when:%H:%M}{gap}"
     if d["kind"] == "flash" and not d.get("ai_brief"):
         return f"快讯 · {when.month}月{when.day}日 {when:%H:%M}"
     return f"我的新闻 · {KIND_NAME.get(d['kind'], d['kind'])} · {when.month}月{when.day}日 周{WEEKDAY[when.weekday()]}"
@@ -348,12 +363,12 @@ def _bold(s: str, fmt: str) -> str:
     return {"html": f"<b>{_esc(s, fmt)}</b>", "md": f"**{s}**", "slack": f"*{s}*"}.get(fmt, s)
 
 
-def _sources(p: dict, fmt: str) -> str:
+def _sources(p: dict, fmt: str, sep: str = "、") -> str:
     """要点末尾的原文链接"""
     urls = [r["url"] for r in p.get("refs") or [] if r.get("url")]
     if fmt == "text":
         return "".join(f"\n   {u}" for u in urls)
-    return "（" + "、".join(_link("原文" if len(urls) == 1 else f"原文{n}", u, fmt) for n, u in enumerate(urls, 1)) + "）" if urls else ""
+    return "（" + sep.join(_link("原文" if len(urls) == 1 else f"原文{n}", u, fmt) for n, u in enumerate(urls, 1)) + "）" if urls else ""
 
 
 BULLET = "▪ "
@@ -376,9 +391,46 @@ def _brief_units(d: dict, brief: dict, fmt: str, br: str) -> list[tuple[str, str
     return out
 
 
+def _broadcast_units(d, fmt, br, with_header):
+    b = d["broadcast"]
+    out = []
+    if with_header:
+        out.append(("", _bold(headline(d), fmt)))
+    if b.get("opening"):
+        out.append(("", _bold("开场：", fmt) + _esc(b["opening"], fmt)))
+
+    def bullet(f):
+        names = "、".join(f.get("sources") or [])
+        return "• " + _esc(f["text"] + (f" [{names}]" if names else ""), fmt)
+
+    for i, s in enumerate(b["sections"]):
+        lines = [_bold(s["emoji"] + " " + s["title"], fmt)]
+        if s.get("context"):
+            lines.append(_esc("前情：" + s["context"], fmt))
+        lines.extend(bullet(f) for f in s["facts"])
+        for key, label in (("analysis", "解读："), ("relevant", "与你相关：")):
+            if s.get(key):
+                lines.append(_bold(label, fmt) + _esc(s[key], fmt))
+        links = _sources(s, fmt, br).strip()
+        if links:
+            lines.append(links)
+        out.append((f"broadcast:{i}", br.join(lines)))
+    if b.get("others"):
+        lines = [_bold("📋 其他", fmt)] + [bullet(p) + _sources(p, fmt, br) for p in b["others"]]
+        out.append(("broadcast:others", br.join(lines)))
+    if b.get("takeaways"):
+        lines = [_bold("📌 这段时间改变了什么", fmt)]
+        lines.extend(n + "、" + _esc(t, fmt) for n, t in zip("一二三", b["takeaways"]))
+        out.append(("broadcast:changes", br.join(lines)))
+    return out
+
+
 def units(d: dict, fmt: str, per_category: int = highlights.PER_CATEGORY, link: str = "", with_header: bool = True) -> list[tuple[str, str]]:
     """一期拆成排版好的小块 [(所属段落标题, 文本)]，拆分消息时按块装箱；段落标题用于续页时重复小标题"""
     br = "\n\n" if fmt == "md" else "\n"     # 钉钉 / 企业微信的 Markdown 要空一行才换行
+    footer = [("", f"查看全部 {d['total']} 条 → " + (_link(link, link, fmt) if fmt != "text" else link))] if link else []
+    if d.get("broadcast"):
+        return _broadcast_units(d, fmt, br, with_header) + footer
     out: list[tuple[str, str]] = []
     flash = d["kind"] == "flash" and not d.get("ai_brief")
     sections = [] if flash else d.get("highlights")
@@ -421,9 +473,7 @@ def units(d: dict, fmt: str, per_category: int = highlights.PER_CATEGORY, link: 
             if fmt == "text" and it.get("url"):
                 line += "\n   " + it["url"]
             out.append((s["category"], line))
-    if link:
-        out.append(("", f"查看全部 {d['total']} 条 → " + (_link(link, link, fmt) if fmt != "text" else link)))
-    return out
+    return out + footer
 
 
 def _size(s: str, unit: str) -> int:
@@ -453,8 +503,25 @@ def split(us: list[tuple[str, str]], limit: tuple[int, str] | None, fmt: str) ->
         return [out]
     n, unit = limit
     n -= 40   # 给“（续 2/3）”留位置
+
+    def blocks():
+        for sec, text in us:
+            if not sec.startswith("broadcast:") or _size(text, unit) <= n:
+                yield sec, text
+                continue
+            # 只有整节装不下才按行拆，沿用续页小标题。单行超长时保留余下正文。
+            for line in text.splitlines():
+                while line and _size(line, unit) > n:
+                    prefix = _cut(line, n, unit)[:-1]
+                    if not prefix:
+                        break
+                    yield sec, prefix
+                    line = line[len(prefix):]
+                if line:
+                    yield sec, line
+
     parts, cur, cur_sec, heads = [], "", None, {}
-    for sec, text in us:
+    for sec, text in blocks():
         if sec and sec not in heads:
             heads[sec] = text          # 每段第一块就是小标题
         text = _cut(text, n, unit)
@@ -479,6 +546,10 @@ CARD_BYTES = 500     # 企业微信卡片描述上限 512 字节
 def _card(d: dict) -> str:
     """卡片里的摘要：放得下几条就放几条，不把一条截成半句"""
     out = ""
+    if d.get("broadcast"):
+        b = d["broadcast"]
+        lines = [s["emoji"] + " " + s["title"] for s in b["sections"]] or [p["text"] for p in b["others"]]
+        return _cut("\n".join(lines), CARD_BYTES, "bytes")
     if d.get("ai_brief"):      # 总览留出位置给各主题的标题
         d = {**d, "ai_brief": {**d["ai_brief"], "overview": _cut(d["ai_brief"].get("overview") or "", 200, "bytes")}}
     for sec, text in units({**d, "ai_points": [{**p, "refs": []} for p in d.get("ai_points") or []]}, "text", with_header=False):
@@ -494,7 +565,12 @@ def messages(d: dict, t: str, c: dict, token: str | None = None) -> list[tuple[s
     """一期在某个渠道上的消息列表 [(标题, 正文)]"""
     title = headline(d)
     flash = d["kind"] == "flash" and not d.get("ai_brief")
-    if flash and d.get("ai_points") and (t in notify.TITLE_FIELD or notify.is_card(t, c)):
+    if d.get("broadcast"):
+        b = d["broadcast"]
+        items = b["sections"] or b["others"]
+        first = items[0].get("title") or items[0]["text"][:30]
+        title = "播报 · " + first + (f" 等 {len(items)} 件" if len(items) > 1 else "")
+    elif flash and d.get("ai_points") and (t in notify.TITLE_FIELD or notify.is_card(t, c)):
         first, n = d["ai_points"][0], len(d["ai_points"])
         title = "快讯 · " + (first.get("title") or first["text"]) + (f" 等 {n} 条" if n > 1 else "")
     if notify.is_card(t, c):

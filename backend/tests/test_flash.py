@@ -1,4 +1,4 @@
-"""快讯的判断、收录、排版和设置。"""
+"""播报的判断、收录、排版和设置。"""
 from datetime import datetime
 
 import pytest
@@ -15,7 +15,7 @@ from test_summary import CFG, arts, model
 
 TOP = {"top": [{"refs": [1], "score": 9}]}
 POINT = {"title": "央行宣布降息", "text": "央行公布了利率决议。", "why": "贷款成本下降。", "refs": [1]}
-WRITE = {"points": [POINT]}
+WRITE = {"sections": [{"title": POINT["title"], "facts": [{"text": POINT["text"], "refs": [1]}], "refs": [1]}]}
 
 
 def enable(db, schedule=False):
@@ -60,7 +60,7 @@ def test_quiet_and_morning_backlog(db, monkeypatch):
     monkeypatch.setattr(ai, "flash", choose)
     assert flash.run(db, morning)["result"] == "nothing"
     assert flash.run(db, morning + 1800)["result"] == "empty"
-    assert limits == [10] and db.query(Article).one().checked == morning
+    assert limits == [8] and db.query(Article).one().checked == morning
     assert not db.query(Issue).count()
 
 
@@ -95,7 +95,7 @@ def test_inclusion_push_and_no_repeat(db, monkeypatch, schedule):
                            item(3, NOW - 50000, title="昨晚新闻")]).client()
     result = flash.run(db, NOW, client=client, ai_transport=model(TOP, WRITE))
     assert result == {"ts": NOW, "result": "sent", "candidates": 2, "picked": 1, "error": ""}
-    assert seen == ["快讯 · 央行宣布降息"]
+    assert seen == ["播报 · 央行宣布降息"]
     issue = db.query(Issue).one()
     assert issue.kind == "flash" and issue.total == (1 if schedule else 3) and digest.last_end(db) is None
     assert db.query(Article).filter_by(first_issue=issue.id).count() == issue.total
@@ -105,13 +105,15 @@ def test_inclusion_push_and_no_repeat(db, monkeypatch, schedule):
     assert db.query(Issue).count() == 1 and len(seen) == 1
 
 
-def test_fresh_failure(db, monkeypatch):
+def test_fresh_failure(db, monkeypatch, capsys):
     enable(db)
     client = FakeFreshRSS([]).client(password="bad")
-    monkeypatch.setattr(feeds, "fetch", lambda now: feeds.parse(RSS, SRC, now))
+    monkeypatch.setattr(feeds, "fetch", lambda now, **kw: feeds.parse(RSS, SRC, now))
     with pytest.raises(freshrss.FreshRSSError):
         digest.preview(db, now=NOW, client=client)
+    assert capsys.readouterr().out.startswith("[feeds] FreshRSS 失败：登录失败")
     result = flash.run(db, NOW, client=client, ai_transport=model(TOP, WRITE))
+    assert capsys.readouterr().out.startswith("[feeds] FreshRSS 失败：登录失败")
     assert result["picked"] == 1 and result["result"] == "nochannel"
     assert db.query(Issue).one().total == 1
 
@@ -119,11 +121,13 @@ def test_fresh_failure(db, monkeypatch):
 def test_score_filter_and_order(monkeypatch):
     tr = model({"top": [{"refs": [1]}, {"refs": [2], "score": "9分"}, {"refs": [3], "score": 7},
                         {"refs": [4], "score": 8}, {"refs": [5], "score": "9"}, {"refs": [6, 7], "score": 10}]},
-               {"points": [{**POINT, "refs": [5]}, {**POINT, "refs": [6]}]})
+               {"sections": [{"refs": [5], "facts": []}, {"refs": [6], "facts": []}],
+                "others": [{"refs": [4], "text": "超额重点"}, {"refs": [3], "text": "简讯"}]})
     asked = []
     monkeypatch.setattr(fulltext, "fetch_many", lambda urls, limit: asked.extend(urls) or {})
-    points, _ = ai.flash(CFG, arts(), ["昨日新闻"], 2, 8, tr)
-    assert [p["refs"] for p in points] == [[6, 7], [5]]
+    b, _ = ai.flash(CFG, arts(), ["昨日新闻"], 2, 8, tr)
+    assert [p["refs"] for p in b["sections"]] == [[6, 7], [5]]
+    assert [p["refs"] for p in b["others"]] == [[4], [3]]   # 超额重点和门槛以下的简讯
     assert "昨日新闻" in tr.seen[0] and asked == [f"https://n.example/{i}" for i in (6, 7, 5)]
     assert not ai.flash(CFG, arts(), [], 5, 9, model({"top": [{"refs": [1], "score": 8}]}))[0]
 
@@ -180,18 +184,21 @@ def test_api(db, monkeypatch):
         assert c.post("/api/issues/preview", json={}).status_code == 200
         path = "/api/settings/feeds"
         builtin = c.get(path).json()["builtin"]
-        assert len(builtin) == 24 and all(f["on"] for f in builtin)
+        assert len(builtin) == 25 and all(f["on"] for f in builtin)
         for bad in ({"name": " "}, {"name": builtin[0]["name"]}, {"url": "file:///tmp"}, {"url": "https://"}, {"category": ""}):
             assert c.put(path, json={"custom": [{**SRC, **bad}]}).status_code == 400
         cfg = {"custom": [SRC], "off": [f["id"] for f in builtin]}
         assert c.put(path, json=cfg).json()["custom"] == [SRC]
         assert feeds.enabled() == [SRC]
-        monkeypatch.setattr(feeds, "fetch", lambda now, cfg=None: feeds.parse(RSS, SRC, now))
+        monkeypatch.setattr(feeds, "fetch", lambda now, cfg=None, **kw: feeds.parse(RSS, SRC, now))
         assert c.post(path + "/test").status_code == 200 and not db.query(Article).count()
         path = "/api/settings/flash"
         for bad in ({"interval": 20}, {"min_score": 6}, {"quiet_end": "24:01"}):
             assert c.put(path, json=bad).status_code == 422
-        r = c.put(path, json={"interval": 120}).json()
+        assert c.get(path).json()["focus"] == ""
+        assert c.put(path, json={"focus": "甲" * 201}).status_code == 422
+        r = c.put(path, json={"interval": 120, "focus": "甲" * 200}).json()
+        assert c.get(path).json()["focus"] == r["focus"] == "甲" * 200
         dt = datetime.fromtimestamp(r["next"], TZ)
         assert dt.hour % 2 == dt.minute == 0 and not r["ai"]
         assert c.put(path, json={"on": False}).json()["next"] is None
@@ -223,7 +230,7 @@ def test_flash_cron(db, interval, monkeypatch):
 
 
 def test_batch_selection():
-    tr = model({"top": []}, TOP, {"points": [{**POINT, "refs": [11]}]})
-    points, picked = ai.flash({**CFG, "max_articles": 10}, arts(12), [], 5, 8, tr)
-    assert points[0]["refs"] == [11] and len(picked) == 12
+    tr = model({"top": []}, TOP, {"sections": [{"refs": [11], "facts": []}]})
+    b, picked = ai.flash({**CFG, "max_articles": 10}, arts(12), [], 6, 8, tr)
+    assert b["sections"][0]["refs"] == [11] and len(picked) == 12
     assert "事件K" not in tr.seen[0] and "事件K" in tr.seen[1] and "事件K" in tr.seen[2]

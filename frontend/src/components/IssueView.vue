@@ -3,7 +3,8 @@ import { AlertTriangle, Search } from '@lucide/vue'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AiBrief from './AiBrief.vue'
-import { hm, longDate, span } from '../format.js'
+import Broadcast from './Broadcast.vue'
+import { hm, longDate, safeUrl, span } from '../format.js'
 
 const props = defineProps({ issue: { type: Object, required: true } })
 const { t } = useI18n()
@@ -15,10 +16,6 @@ watch(() => [props.issue?.id, props.issue?.created], () => {
   activeCat.value = ''
   query.value = ''
 })
-
-function safeUrl(u) {
-  return typeof u === 'string' && /^https?:\/\//i.test(u.trim()) ? u.trim() : ''
-}
 
 const filteredSections = computed(() => {
   const secs = props.issue?.sections || []
@@ -48,18 +45,23 @@ const filteredSections = computed(() => {
         <span class="sp" />
         <slot name="tools" />
       </div>
-      <h1 class="name">{{ t('app.name') }}</h1>
+      <h1 class="name">{{ t(issue.broadcast ? 'broadcast.title' : 'app.name') }}</h1>
       <div class="mast-sub">
         <span class="kind">{{ t('kind.' + issue.kind) }}</span>
         <span class="num">{{ t('issue.count', { n: issue.total, c: issue.sections.length }) }}</span>
-        <span class="num muted">{{ span(issue.window_start, issue.window_end) }}</span>
+        <template v-if="issue.broadcast">
+          <span class="num">{{ hm(issue.window_end) }}</span>
+          <span v-if="issue.broadcast.gap >= 3600" class="num muted">{{ t('broadcast.gap', { n: Math.floor(issue.broadcast.gap / 3600) }) }}</span>
+        </template>
+        <span v-else class="num muted">{{ span(issue.window_start, issue.window_end) }}</span>
         <slot name="status" />
       </div>
     </header>
 
     <div v-if="!issue.total" class="empty">{{ t('issue.none') }}</div>
 
-    <AiBrief v-if="issue.ai_points && issue.ai_points.length" :points="issue.ai_points" :brief="issue.ai_brief" :flash="issue.kind === 'flash'" />
+    <Broadcast v-if="issue.broadcast" :broadcast="issue.broadcast" />
+    <AiBrief v-else-if="issue.ai_points && issue.ai_points.length" :points="issue.ai_points" :brief="issue.ai_brief" :flash="issue.kind === 'flash'" />
     <p v-else-if="issue.ai_error" class="ai-err" role="note"><AlertTriangle :size="16" aria-hidden="true" />{{ t('issue.aiFailed', { e: issue.ai_error }) }}</p>
 
     <section v-if="issue.kind !== 'flash' && !issue.ai_brief && issue.highlights && issue.highlights.some(s => s.items.length)" class="points" :aria-label="t('local.title')">

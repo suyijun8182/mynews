@@ -71,7 +71,7 @@ def put_fresh(req: FreshIn, db: Session = Depends(get_db)):
     return prefs.masked("freshrss", v)
 
 
-# ---------------- 新闻源与快讯 ----------------
+# ---------------- 新闻源与播报 ----------------
 class CustomFeed(BaseModel):
     name: str = Field(max_length=255)
     url: str = Field(max_length=1000)
@@ -131,6 +131,7 @@ class FlashIn(BaseModel):
     quiet_start: str = Field("23:00", pattern=HM)
     quiet_end: str = Field("07:00", pattern=HM)
     min_score: Literal[7, 8, 9] = 8
+    focus: str = Field("", max_length=200)
 
 
 @router.get("/settings/flash")

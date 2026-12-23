@@ -18,6 +18,10 @@ function parts(ts) {
 
 const zh = () => i18n.global.locale.value === 'zh'
 
+export function safeUrl(u) {
+  return typeof u === 'string' && /^https?:\/\//i.test(u.trim()) ? u.trim() : ''
+}
+
 export function hm(ts) {
   const p = parts(ts)
   return `${p.hour}:${p.minute}`

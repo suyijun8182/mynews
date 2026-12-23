@@ -3,7 +3,7 @@ import nc from './nc.en.js'
 export default {
   app: { name: 'MyNews', by: 'Maintained by suyijun8182 and Claude Code' },
   nav: { label: 'Main', home: 'Today', history: 'History', settings: 'Settings', lang: '中文', theme: 'Toggle theme', logout: 'Sign out' },
-  kind: { flash: 'News flash', morning: 'Morning', noon: 'Midday', evening: 'Evening', manual: 'On demand' },
+  kind: { flash: 'Broadcast', morning: 'Morning', noon: 'Midday', evening: 'Evening', manual: 'On demand' },
   issue: {
     count: '{n} stories · {c} categories', none: 'No new articles in this issue.', overview: 'Overview', points: 'Top stories', why: 'Impact: ', source: 'Source',
     aiFailed: 'AI summary failed: {e}. Showing local highlights.',
@@ -37,19 +37,24 @@ export default {
     how3: 'Enter the username and that API password here. MyNews only reads articles and never changes read state.',
     test: 'Test connection', ok: 'Connected, {n} categories found.',
   },
-  set: { tab: { feeds: 'News sources', flash: 'News flash', freshrss: 'FreshRSS', categories: 'Categories', schedule: 'Schedule', channels: 'Push channels', ai: 'AI summary', system: 'System' } },
+  set: { tab: { feeds: 'News sources', flash: 'Broadcast', freshrss: 'FreshRSS', categories: 'Categories', schedule: 'Schedule', channels: 'Push channels', ai: 'AI summary', system: 'System' } },
   feeds: {
     lead: 'Select built-in sources and save. Adding or removing a custom feed also saves your selection. Test all fetches every listed feed without storing articles.',
     world: 'World', china: 'China', finance: 'Finance', tech: 'Technology', count: '{n} articles', test: 'Test all', tested: 'Test complete. See results by source.',
     custom: 'Custom feeds (up to 50)', name: 'Name', category: 'Category', url: 'RSS or Atom feed URL', add: 'Add and save',
   },
+  broadcast: {
+    title: 'News broadcast', gap: '{n} h since the previous broadcast', opening: 'In brief', context: 'Previously', analysis: 'Analysis',
+    relevant: 'For you', others: 'Other news', changes: 'What changed', separator: ', ',
+  },
   flash: {
-    lead: 'AI checks each batch and sends only important news. Each alert covers up to 5 stories, or 10 if the oldest candidate is over 3 hours old.',
-    needAi: 'AI is off. News flash can collect articles but cannot select or send stories. Enable', enable: 'Schedule news flashes', interval: 'Check every', minutes: '{n} minutes',
-    threshold: 'Minimum score', score9: 'Major events only (9)', score8: 'Important (8)', score7: 'More stories (7)',
+    lead: 'AI turns new stories into regular broadcasts. The score threshold determines which stories get a full section with analysis. With no lead stories and fewer than four other items, nothing is sent.',
+    needAi: 'AI is off. Articles are collected, but broadcasts are paused. Enable', enable: 'Schedule broadcasts', interval: 'Check every', minutes: '{n} minutes',
+    focus: 'Topics of interest (optional, up to 200 characters)', focusHint: 'For example, manufacturing supply chains, warehousing and logistics, or semiconductors. You’ll see “For you” when a story is relevant.',
+    threshold: 'Lead story threshold', score9: 'Major events (9)', score8: 'Important (8)', score7: 'More stories (7)',
     quiet: 'Collect during quiet hours and review afterwards', start: 'Start time', end: 'End time', next: 'Next check {t}', none: 'No checks yet',
     last: 'Checked {t} · {msg}', warning: 'Check now uses saved settings and ignores quiet hours. Qualifying stories will be sent.', run: 'Check now', running: 'Checking…',
-    result: { quiet: 'Quiet hours, collection only', no_ai: 'AI is off', empty: 'No new articles', nothing: 'No qualifying stories in {c} articles',
+    result: { quiet: 'Quiet hours, collection only', no_ai: 'AI is off', empty: 'No new articles', nothing: 'Checked {c} articles, no broadcast needed',
       error: 'AI failed, will retry next time', sent: 'Sent {n} stories', nochannel: 'Generated {n} stories, no channel', partial: 'Generated {n} stories, some channels failed', failed: 'Delivery failed, see History' },
   },
   cat: {
@@ -57,12 +62,12 @@ export default {
     all: 'All categories', needFresh: 'Fill in and save the FreshRSS connection first.', uncat: 'Uncategorized',
   },
   sched: {
-    lead: 'Scheduled issues are off by default and can run alongside news flashes. Each article is sent once. If the service was down at push time it catches up within an hour.',
+    lead: 'Scheduled issues are off by default and can run alongside broadcasts. Each article is sent once. If the service was down at push time it catches up within an hour.',
     cover: 'Covers everything since the previous scheduled issue', cover1: 'Covers the past 24 hours',
     next: 'Next {t}', per: 'Stories per category', perHint: 'Up to 8 events per category, with headlines and links only. All articles remain on the web.',
   },
   ai: {
-    lead: 'Summarize each issue via any OpenAI-compatible API (OpenAI, DeepSeek, Qwen, Kimi, local Ollama, etc.): writes an overview, then groups the key stories into themes with details on each. With AI disabled or unavailable, digests use local highlights and news flashes pause.',
+    lead: 'Summarize each issue via any OpenAI-compatible API (OpenAI, DeepSeek, Qwen, Kimi, local Ollama, etc.): writes an overview, then groups the key stories into themes with details on each. With AI disabled or unavailable, digests use local highlights and broadcasts pause.',
     enable: 'Enable AI summary', presets: 'Presets:', url: 'API base URL',
     urlHint: 'Enter a /v1 base URL or full /chat/completions URL. In Docker, use your host LAN IP or host.docker.internal for local models.',
     keyHint: 'Optional for local/LAN services like Ollama. Saved keys are masked with "…" and kept if unchanged.',
@@ -97,7 +102,7 @@ export default {
     code: 'Setup code', codeHint: 'Printed in the service log (docker logs mynews). Only needed when setting up from a public address.',
     codeNeeded: 'Setting up from a public address needs the setup code from the service log.', test: 'Test connection', next: 'Next', sqlTitle: 'No account yet? Run this in MySQL:',
     adminTitle: 'Create the admin', adminIntro: 'A single admin account signs in to this page.', pwHint: 'At least 6 characters.',
-    freshTitle: 'Connect FreshRSS (optional)', optional: 'Skip this step to use built-in sources. After setup, enable AI summary for news flashes or turn on digests under Schedule.', later: 'Skip', channelsIntro: 'Choose where to push. You can skip this and set it up later in Settings → Push channels.',
+    freshTitle: 'Connect FreshRSS (optional)', optional: 'Skip this step to use built-in sources. After setup, enable AI summary for broadcasts or turn on digests under Schedule.', later: 'Skip', channelsIntro: 'Choose where to push. You can skip this and set it up later in Settings → Push channels.',
     skip: 'Skip', done: 'Finish',
   },
   nc,

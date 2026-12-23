@@ -170,5 +170,5 @@ def public_issue(issue_id: int, t: str = Query(..., min_length=8, max_length=64)
     if d["ai_error"]:   # 详情可能带供应商的原始报错，只给登录的管理员看
         d["ai_error"] = "AI 服务暂时不可用"
     return {k: d[k] for k in ("id", "kind", "window_start", "window_end", "created", "total", "sections",
-                              "highlights", "ai_points", "ai_brief", "ai_categories", "ai_error")}
+                              "highlights", "ai_points", "ai_brief", "broadcast", "ai_categories", "ai_error")}
 

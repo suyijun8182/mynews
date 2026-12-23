@@ -1,10 +1,11 @@
 """内建和自定义新闻源。并发下载、解析，数据库读写留给调用方。"""
 import hashlib
+import json
 import re
 import time
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 
 import httpx
@@ -38,6 +39,9 @@ BUILTIN = [dict(id=i, name=n, url=u, category=c, lang=l) for i, n, u, c, l in (
     ("verge", "The Verge", "https://www.theverge.com/rss/index.xml", "科技", "en"),
     ("ars", "Ars Technica", "https://feeds.arstechnica.com/arstechnica/index", "科技", "en"),
 )]
+SINA = dict(id="sina-7x24", name="新浪财经", kind="sina", category="财经", lang="zh",
+            url="https://zhibo.sina.com.cn/api/zhibo/feed")
+BUILTIN.append(SINA)
 STATUS: dict[str, dict] = {}
 
 
@@ -96,7 +100,57 @@ def parse(xml: str, source: dict, now: int) -> list[dict]:
     return out
 
 
-def fetch(now: int, cfg=None, transport=None) -> list[dict]:
+def _sina(client, now, first):
+    """新浪财经 7×24 按北京时间倒序排列，首次多取一些供早间播报。"""
+    beijing = timezone(timedelta(hours=8))
+    since = now - (12 if first else 2) * 3600
+    out = []
+    for page in range(1, 5):
+        url = f"{SINA['url']}?page={page}&page_size=50&zhibo_id=152&tag_id=0&dire=f&dpc=1"
+        raw = fulltext.download(client, url, json_feed=True)
+        try:
+            items = json.loads(raw)["result"]["data"]["feed"]["list"]
+            if not isinstance(items, list):
+                raise ValueError
+        except (ValueError, KeyError, TypeError) as e:
+            raise fulltext.FetchError("JSON 格式错误") from e
+        if not items:
+            break
+        for item in items:
+            dt = datetime.fromisoformat(item["create_time"]).replace(tzinfo=beijing)
+            published = min(now, int(dt.timestamp()))
+            if published < since:
+                return out
+            tags = item.get("tag") or []
+            if isinstance(tags, str):
+                try:
+                    tags = json.loads(tags)
+                except ValueError:     # 也有直接拼成字符串的标签
+                    pass
+            names = " ".join(str(t.get("name", t) if isinstance(t, dict) else t) for t in tags) if isinstance(tags, list) else str(tags)
+            if "观点" in names:
+                continue
+            text = freshrss.clean_text(item.get("rich_text"), 2000)
+            if not text:
+                continue
+            head = re.search(r"【([^】]+)】", text)
+            if head:
+                title = head[1].strip()[:500]
+                body = text[:head.start()] + text[head.end():]
+            else:
+                title = re.split(r"[。！？]|(?<!\d)\.(?=\s|$)", text, 1)[0][:60].strip()
+                body = text[len(title):].lstrip(" 。！？.")
+            if not title:
+                continue
+            link = freshrss.safe_url(item.get("docurl"))
+            key = link or "sina:" + str(item["id"])
+            out.append({"id": "rss:" + hashlib.sha1(key.encode()).hexdigest(), "title": title, "url": link,
+                        "source": SINA["name"], "category": "国际大事" if "国际" in names else "财经",
+                        "published": published, "crawled": now, "summary": freshrss.clean_text(body, 400)})
+    return out
+
+
+def fetch(now: int, cfg=None, transport=None, *, known=None, on_error=None) -> list[dict]:
     sources = enabled(cfg)
     if not sources:
         return []
@@ -104,6 +158,8 @@ def fetch(now: int, cfg=None, transport=None) -> list[dict]:
                       headers={"User-Agent": "Mozilla/5.0 (compatible; mynews)"}) as client:
         def one(source):
             try:
+                if source is SINA:
+                    return _sina(client, now, SINA["name"] not in (known or ())), ""
                 xml = fulltext.download(client, source["url"], xml=True, custom="id" not in source)
                 return parse(xml, source, now), ""
             except ET.ParseError:
@@ -115,5 +171,7 @@ def fetch(now: int, cfg=None, transport=None) -> list[dict]:
         with ThreadPoolExecutor(8) as pool:
             for source, (items, error) in zip(sources, pool.map(one, sources)):
                 STATUS[source["name"]] = {"ok": not error, "count": len(items), "error": error, "ts": int(time.time())}
+                if error and on_error:
+                    on_error(source["name"], error)
                 out.extend(items)
         return out

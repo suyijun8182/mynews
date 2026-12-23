@@ -21,7 +21,7 @@
             <section v-for="group in feedGroups" :key="group.category" class="feed-group">
               <h3>{{ categoryName(group.category) }}</h3>
               <div v-for="f in group.items" :key="f.name" class="feed-row">
-                <label v-if="f.id" class="chk"><input type="checkbox" v-model="f.on" :disabled="!!busy" />{{ f.name }}</label>
+                <label v-if="f.id" class="chk"><input type="checkbox" v-model="f.on" :disabled="!!busy" />{{ f.name }}{{ f.kind === 'sina' ? ' 7×24' : '' }}</label>
                 <span v-else>{{ f.name }}<small class="muted addr">{{ f.url }}</small></span>
                 <span v-if="Object.hasOwn(feeds.status, f.name)" class="small" :class="feeds.status[f.name].ok ? 'muted' : 'err'">
                   {{ feeds.status[f.name].ok ? t('feeds.count', { n: feeds.status[f.name].count }) : feeds.status[f.name].error }}
@@ -49,7 +49,7 @@
           <p v-if="err" class="err" role="alert">{{ err }}</p>
         </template>
 
-        <!-- 快讯 -->
+        <!-- 播报 -->
         <template v-else-if="tab === 'flash'">
           <h2>{{ t('set.tab.flash') }}</h2>
           <p class="muted lead">{{ t('flash.lead') }}</p>
@@ -68,6 +68,10 @@
                 </select>
               </label>
             </div>
+            <label class="field">{{ t('flash.focus') }}
+              <textarea class="input" rows="3" maxlength="200" v-model="flashCfg.focus" />
+              <small>{{ t('flash.focusHint') }}</small>
+            </label>
             <label class="sw-row"><input type="checkbox" v-model="flashCfg.quiet_on" />{{ t('flash.quiet') }}</label>
             <div v-if="flashCfg.quiet_on" class="two">
               <label class="field">{{ t('flash.start') }}<input class="input" type="time" v-model="flashCfg.quiet_start" required /></label>
@@ -294,7 +298,7 @@ async function testFeeds() {
   }, 'test', t('feeds.tested'))
 }
 
-// 快讯
+// 播报
 const flashCfg = ref(null)
 async function saveFlash() { await run(async () => { flashCfg.value = await http.put('/settings/flash', flashCfg.value) }) }
 async function runFlash() {

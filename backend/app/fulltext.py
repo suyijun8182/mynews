@@ -69,10 +69,10 @@ def _decode(raw: bytes, content_type: str, xml: bool = False) -> str:
         return raw.decode("utf-8", "replace")
 
 
-def download(client: httpx.Client, url: str, *, xml: bool = False, custom: bool = False) -> str:
+def download(client: httpx.Client, url: str, *, xml: bool = False, custom: bool = False, json_feed: bool = False) -> str:
     deadline = time.monotonic() + TOTAL_TIMEOUT
     for hop in range(MAX_REDIRECTS + 1):
-        if xml and time.monotonic() > deadline:
+        if (xml or json_feed) and time.monotonic() > deadline:
             raise FetchError("读取超时")
         try:
             u = httpx.URL(url)
@@ -94,7 +94,9 @@ def download(client: httpx.Client, url: str, *, xml: bool = False, custom: bool 
             ctype = r.headers.get("content-type") or ""
             if xml and ctype and not any(t in ctype.lower() for t in ("xml", "html", "text/plain", "octet-stream")):
                 raise FetchError("不是 XML 订阅源")
-            if not xml and ctype and "html" not in ctype.lower():
+            if json_feed and ctype and ctype.partition(";")[0].strip().lower() not in ("application/json", "text/plain", "text/html"):
+                raise FetchError("不是 JSON 订阅源")
+            if not xml and not json_feed and ctype and "html" not in ctype.lower():
                 raise FetchError("不是网页")
             raw = b""
             for chunk in r.iter_bytes():

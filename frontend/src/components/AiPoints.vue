@@ -1,12 +1,9 @@
 <script setup>
 import { useI18n } from 'vue-i18n'
+import { safeUrl } from '../format.js'
 
 defineProps({ points: { type: Array, required: true } })
 const { t } = useI18n()
-
-function safeUrl(u) {
-  return typeof u === 'string' && /^https?:\/\//i.test(u.trim()) ? u.trim() : ''
-}
 </script>
 
 <template>
